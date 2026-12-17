@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Bold geometric postal envelope silhouette with crisp flap accent centered inside 66dp safe zone -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M29,35 C25.7,35 23,37.7 23,41 L23,67 C23,70.3 25.7,73 29,73 L79,73 C82.3,73 85,70.3 85,67 L85,41 C85,37.7 82.3,35 79,35 Z M29,40 L79,40 L54,56.5 Z M28,45.2 L51.4,60.7 C53,61.7 55,61.7 56.6,60.7 L80,45.2 L80,67 C80,67.6 79.6,68 79,68 L29,68 C28.4,68 28,67.6 28,67 Z" />
+    <!-- Subtle warm gold express stamp dot in upper right corner of envelope -->
+    <path
+        android:fillColor="#FFFBBF24"
+        android:pathData="M73,27 A6,6 0 1,0 73,39 A6,6 0 1,0 73,27 Z" />
+</vector>

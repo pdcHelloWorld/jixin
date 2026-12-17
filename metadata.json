@@ -1,0 +1,6 @@
+{
+  "name": "邮信订单",
+  "description": "广东省寄信后台移动端订单浏览器，支持自动登录、待发货与近两天已发货筛选、时段筛选及物流单号快速查看复制。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
