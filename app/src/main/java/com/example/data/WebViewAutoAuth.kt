@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
@@ -75,17 +76,24 @@ private class AuthJsBridge(
     }
 }
 
-private fun safelyDestroyWebView(webView: WebView?) {
+private fun safelyDestroyWebView(webView: WebView?, mainHandler: Handler? = null) {
     if (webView == null) return
     runCatching {
+        webView.evaluateJavascript(
+            "if(window.__youxinAutoAuthTimer){clearInterval(window.__youxinAutoAuthTimer);window.__youxinAutoAuthTimer=null;}",
+            null
+        )
         webView.stopLoading()
         webView.removeJavascriptInterface("YouxinAuthBridge")
         webView.webViewClient = WebViewClient()
-        webView.loadUrl("about:blank")
+        webView.webChromeClient = null
         (webView.parent as? ViewGroup)?.removeView(webView)
         webView.removeAllViews()
-        webView.destroy()
     }
+    val handler = mainHandler ?: Handler(Looper.getMainLooper())
+    handler.postDelayed({
+        runCatching { webView.destroy() }
+    }, 350L)
 }
 
 private fun buildAutoLoginInjectionJs(account: String, password: String, autoSubmit: Boolean): String {
@@ -238,10 +246,13 @@ private fun buildAutoLoginInjectionJs(account: String, password: String, autoSub
 
           tryFillAndLogin();
           var pollCount = 0;
-          var timer = window.setInterval(function() {
+          window.__youxinAutoAuthTimer = window.setInterval(function() {
             pollCount += 1;
             tryFillAndLogin();
-            if (pollCount > 45) window.clearInterval(timer);
+            if (pollCount > 45 && window.__youxinAutoAuthTimer) {
+              window.clearInterval(window.__youxinAutoAuthTimer);
+              window.__youxinAutoAuthTimer = null;
+            }
           }, 400);
         })();
     """.trimIndent()
@@ -258,13 +269,6 @@ fun SilentWebViewAutoLogin(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            safelyDestroyWebView(webViewRef)
-            webViewRef = null
-        }
-    }
-
     Box(
         modifier = Modifier
             .size(1.dp)
@@ -276,6 +280,9 @@ fun SilentWebViewAutoLogin(
                 WebView(context).apply {
                     // Use software rendering for hidden WebView to avoid emulator GPU/SwiftShader crashes
                     setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                    }
                     configureSecurePortalWebView(
                         webView = this,
                         mainHandler = mainHandler,
@@ -285,7 +292,7 @@ fun SilentWebViewAutoLogin(
                         blockImages = true,
                         onTokenCaptured = onTokenCaptured,
                         onRendererCrash = {
-                            safelyDestroyWebView(webViewRef)
+                            safelyDestroyWebView(webViewRef, mainHandler)
                             webViewRef = null
                             onRendererCrash()
                         }
@@ -294,7 +301,11 @@ fun SilentWebViewAutoLogin(
                     webViewRef = this
                 }
             },
-            modifier = Modifier.size(360.dp, 640.dp)
+            onRelease = { view ->
+                if (webViewRef === view) webViewRef = null
+                safelyDestroyWebView(view, mainHandler)
+            },
+            modifier = Modifier.requiredSize(360.dp, 640.dp)
         )
     }
 }
@@ -312,13 +323,6 @@ fun InteractiveWebLoginDialog(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var isPageLoading by remember { mutableStateOf(true) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            safelyDestroyWebView(webViewRef)
-            webViewRef = null
-        }
-    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -362,6 +366,9 @@ fun InteractiveWebLoginDialog(
                     factory = { context ->
                         WebView(context).apply {
                             setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                            }
                             configureSecurePortalWebView(
                                 webView = this,
                                 mainHandler = mainHandler,
@@ -372,7 +379,7 @@ fun InteractiveWebLoginDialog(
                                 onPageFinishedCallback = { isPageLoading = false },
                                 onTokenCaptured = onTokenCaptured,
                                 onRendererCrash = {
-                                    safelyDestroyWebView(webViewRef)
+                                    safelyDestroyWebView(webViewRef, mainHandler)
                                     webViewRef = null
                                     onRendererCrash()
                                 }
@@ -380,6 +387,10 @@ fun InteractiveWebLoginDialog(
                             loadUrl(OrderApiClient.ADMIN_LOGIN_PAGE_URL)
                             webViewRef = this
                         }
+                    },
+                    onRelease = { view ->
+                        if (webViewRef === view) webViewRef = null
+                        safelyDestroyWebView(view, mainHandler)
                     },
                     modifier = Modifier.fillMaxSize()
                 )

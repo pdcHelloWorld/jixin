@@ -1,5 +1,8 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -17,17 +20,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.rounded.CalendarMonth
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.LocalShipping
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
@@ -46,6 +45,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -56,24 +56,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
-import com.example.data.OrderJsonParser
 import com.example.model.AuthStatus
+import com.example.model.InlineTrackingState
 import com.example.model.LogisticsState
 import com.example.model.OrderItem
 import com.example.model.TimeFilterState
+import com.example.ui.theme.AppIcons
 import com.example.ui.theme.LocalYouxinColors
 import com.example.ui.theme.MonoCodeFontFamily
 import com.example.viewmodel.TimeFilterUtils
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -82,7 +81,10 @@ import java.util.Locale
 @Composable
 fun LogisticsBottomSheet(
     state: LogisticsState,
+    inlineTrackingState: InlineTrackingState,
     onCopyTracking: (String) -> Unit,
+    onSilentQueryTracking: (trackingNo: String, forceRefresh: Boolean) -> Unit,
+    onOpenTrackingPage: (String) -> Unit,
     onRetry: (OrderItem) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -97,17 +99,34 @@ fun LogisticsBottomSheet(
 
     val extColors = LocalYouxinColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scrollState = rememberScrollState()
+    var copiedNotice by remember(order.id) { mutableStateOf<String?>(null) }
+    var selectedTrackingNo by remember(order.id) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(copiedNotice) {
+        if (copiedNotice != null) {
+            delay(2000L)
+            copiedNotice = null
+        }
+    }
+
+    fun triggerCopy(value: String) {
+        onCopyTracking(value)
+        copiedNotice = "已复制物流号"
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         containerColor = MaterialTheme.colorScheme.surface
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(scrollState)
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp)
         ) {
             Row(
@@ -122,7 +141,7 @@ fun LogisticsBottomSheet(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.LocalShipping,
+                        imageVector = AppIcons.LocalShipping,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(20.dp)
@@ -169,7 +188,41 @@ fun LogisticsBottomSheet(
                 )
             }
 
-            Spacer(modifier = Modifier.height(18.dp))
+            AnimatedVisibility(
+                visible = copiedNotice != null,
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = extColors.shippedBg,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = extColors.shippedText,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = copiedNotice.orEmpty(),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = extColors.shippedText
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
 
             when (state) {
                 is LogisticsState.Loading -> {
@@ -200,7 +253,7 @@ fun LogisticsBottomSheet(
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.ErrorOutline,
+                                imageVector = AppIcons.ErrorOutline,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.error,
                                 modifier = Modifier.size(28.dp)
@@ -243,39 +296,138 @@ fun LogisticsBottomSheet(
                             }
                         }
                     } else {
+                        val activeTrackingNo = selectedTrackingNo
+                            ?.takeIf { it in state.numbers }
+                            ?: state.numbers.first()
+                        val isSilentLoading = inlineTrackingState is InlineTrackingState.Loading
+
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             state.numbers.forEach { trackingNo ->
                                 TrackingNumberCard(
                                     trackingNo = trackingNo,
-                                    onCopy = { onCopyTracking(trackingNo) }
+                                    showQuickQuery = state.numbers.size > 1,
+                                    onCopy = { triggerCopy(trackingNo) },
+                                    onQuery = {
+                                        selectedTrackingNo = trackingNo
+                                        onSilentQueryTracking(trackingNo, false)
+                                    }
                                 )
                             }
                         }
 
+                        if (inlineTrackingState !is InlineTrackingState.Idle) {
+                            Spacer(modifier = Modifier.height(14.dp))
+                            InlineTrackingTimelineCard(
+                                state = inlineTrackingState,
+                                onRetrySilentQuery = { no ->
+                                    selectedTrackingNo = no
+                                    onSilentQueryTracking(no, true)
+                                },
+                                onOpenManualPage = onOpenTrackingPage
+                            )
+                        }
+
                         Spacer(modifier = Modifier.height(16.dp))
 
+                        // Primary Action: True Silent One-Tap Query (China Post + auto phone tail 3796)
                         Button(
-                            onClick = { onCopyTracking(state.numbers.joinToString("\n")) },
+                            onClick = {
+                                val forceRefresh = inlineTrackingState is InlineTrackingState.Success &&
+                                    inlineTrackingState.result.trackingNumber == activeTrackingNo
+                                onSilentQueryTracking(activeTrackingNo, forceRefresh)
+                            },
+                            enabled = !isSilentLoading,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(50.dp)
-                                .testTag("copy_logistics_primary_button")
+                                .testTag("query_logistics_primary_button")
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ContentCopy,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = if (state.numbers.size > 1) {
-                                    stringResource(R.string.action_copy_all_logistics)
-                                } else {
-                                    stringResource(R.string.action_copy_logistics)
-                                },
-                                style = MaterialTheme.typography.labelLarge
-                            )
+                            if (isSilentLoading) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "正在后台查询实时进度…",
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = AppIcons.TravelExplore,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(7.dp))
+                                Text(
+                                    text = stringResource(R.string.action_query_logistics),
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        // Secondary Row: Copy Tracking Number + Jump to China Post Page (original behavior without tail autofill)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { triggerCopy(state.numbers.joinToString("\n")) },
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, extColors.cardBorder),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("copy_logistics_primary_button")
+                            ) {
+                                Icon(
+                                    imageVector = AppIcons.ContentCopy,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = if (state.numbers.size > 1) {
+                                        stringResource(R.string.action_copy_all_logistics)
+                                    } else {
+                                        stringResource(R.string.action_copy_logistics)
+                                    },
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = { onOpenTrackingPage(activeTrackingNo) },
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, extColors.cardBorder),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("open_tracking_page_button")
+                            ) {
+                                Icon(
+                                    imageVector = AppIcons.OpenInNew,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = stringResource(R.string.action_open_tracking_page),
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
@@ -289,34 +441,14 @@ fun LogisticsBottomSheet(
 @Composable
 private fun TrackingNumberCard(
     trackingNo: String,
-    onCopy: () -> Unit
+    showQuickQuery: Boolean,
+    onCopy: () -> Unit,
+    onQuery: () -> Unit
 ) {
     val extColors = LocalYouxinColors.current
-    val highlightRange = remember(trackingNo) {
-        OrderJsonParser.trackingHighlightRange(trackingNo)
-    }
-
-    val styledNumber = remember(trackingNo, highlightRange, extColors.highlightCheckDigit) {
-        buildAnnotatedString {
-            if (highlightRange == null) {
-                append(trackingNo)
-            } else {
-                append(trackingNo.substring(0, highlightRange.first))
-                withStyle(
-                    SpanStyle(
-                        color = extColors.highlightCheckDigit,
-                        fontWeight = FontWeight.Bold
-                    )
-                ) {
-                    append(trackingNo.substring(highlightRange.first, highlightRange.last + 1))
-                }
-                append(trackingNo.substring(highlightRange.last + 1))
-            }
-        }
-    }
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(12.dp),
         color = extColors.routeSurface,
         border = BorderStroke(1.dp, extColors.cardBorder),
         modifier = Modifier.fillMaxWidth()
@@ -327,23 +459,38 @@ private fun TrackingNumberCard(
                 .padding(start = 16.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = styledNumber,
-                    style = MaterialTheme.typography.titleLarge.copy(
-                        fontFamily = MonoCodeFontFamily,
-                        fontSize = 19.sp,
-                        letterSpacing = 0.6.sp
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                if (highlightRange != null) {
-                    Spacer(modifier = Modifier.height(3.dp))
-                    Text(
-                        text = "红色 5 位数字为挂号信核对码",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = extColors.mutedText
-                    )
+            Text(
+                text = trackingNo,
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontFamily = MonoCodeFontFamily,
+                    fontSize = 19.sp,
+                    letterSpacing = 0.5.sp
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f)
+            )
+            if (showQuickQuery) {
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable(onClick = onQuery)
+                        .testTag("query_tracking_pill_$trackingNo"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer
+                    ) {
+                        Text(
+                            text = stringResource(R.string.action_query_logistics_short),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
                 }
             }
             IconButton(
@@ -351,7 +498,7 @@ private fun TrackingNumberCard(
                 modifier = Modifier.testTag("copy_tracking_icon_$trackingNo")
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.ContentCopy,
+                    imageVector = AppIcons.ContentCopy,
                     contentDescription = stringResource(R.string.action_copy_logistics),
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(20.dp)
@@ -434,13 +581,14 @@ fun CustomTimeRangeSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         containerColor = MaterialTheme.colorScheme.surface
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp)
         ) {
             Text(
@@ -457,7 +605,6 @@ fun CustomTimeRangeSheet(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Start Date & Hour Selector
             TimePointSelector(
                 label = stringResource(R.string.label_start_time),
                 dateText = dateFormatter.format(Date(startDateMs)),
@@ -472,7 +619,6 @@ fun CustomTimeRangeSheet(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // End Date & Hour Selector
             TimePointSelector(
                 label = stringResource(R.string.label_end_time),
                 dateText = dateFormatter.format(Date(endDateMs)),
@@ -556,34 +702,38 @@ private fun TimePointSelector(
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface
             )
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = extColors.routeSurface,
-                border = BorderStroke(1.dp, extColors.cardBorder),
+            Box(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .clip(RoundedCornerShape(10.dp))
                     .clickable(onClick = onDateClick)
-                    .testTag("${testTagPrefix}_date_picker_button")
+                    .testTag("${testTagPrefix}_date_picker_button"),
+                contentAlignment = Alignment.Center
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = extColors.routeSurface,
+                    border = BorderStroke(1.dp, extColors.cardBorder)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CalendarMonth,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "$dateText ${String.format(Locale.CHINA, "%02d:00", selectedHour)}",
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontFamily = MonoCodeFontFamily
-                        ),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.CalendarMonth,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "$dateText ${String.format(Locale.CHINA, "%02d:00", selectedHour)}",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontFamily = MonoCodeFontFamily
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                 }
             }
         }
@@ -646,13 +796,14 @@ fun AccountSettingsSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         containerColor = MaterialTheme.colorScheme.surface
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp)
         ) {
             Row(
@@ -724,7 +875,7 @@ fun AccountSettingsSheet(
                 trailingIcon = {
                     IconButton(onClick = { showPassword = !showPassword }) {
                         Icon(
-                            imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            imageVector = if (showPassword) AppIcons.VisibilityOff else AppIcons.Visibility,
                             contentDescription = if (showPassword) "隐藏密码" else "显示密码"
                         )
                     }
@@ -760,7 +911,7 @@ fun AccountSettingsSheet(
                     .testTag("open_web_login_button")
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Language,
+                    imageVector = AppIcons.Language,
                     contentDescription = null,
                     modifier = Modifier.size(18.dp)
                 )

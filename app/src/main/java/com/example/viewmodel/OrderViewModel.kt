@@ -5,12 +5,20 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AuthExpiredException
 import com.example.data.OrderApiClient
+import com.example.data.OrderJsonParser
 import com.example.data.OrderRepository
+import com.example.data.OrderSnapshotCache
 import com.example.data.SessionStore
 import com.example.model.AuthStatus
+import com.example.model.BatchQueryOutcome
+import com.example.model.BatchTimePreset
+import com.example.model.BatchTrackingTab
+import com.example.model.InlineTrackingState
 import com.example.model.LogisticsState
+import com.example.model.OrderDetailUiState
 import com.example.model.OrderItem
 import com.example.model.OrderTab
+import com.example.model.ProvinceScope
 import com.example.model.ScanProgress
 import com.example.model.TimeFilterState
 import com.example.model.TimePreset
@@ -22,9 +30,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicInteger
 
 data class OrdersUiState(
     val selectedTab: OrderTab = OrderTab.PENDING_SHIPMENT,
+    val selectedProvinceScope: ProvinceScope = ProvinceScope.GUANGDONG,
     val authStatus: AuthStatus = AuthStatus.CHECKING,
     val account: String = "",
     val password: String = "",
@@ -35,6 +45,10 @@ data class OrdersUiState(
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
     val scanProgress: ScanProgress = ScanProgress(),
+    val searchQuery: String = "",
+    val isSearchingLogistics: Boolean = false,
+    val logisticsSearchStatus: String = "",
+    val resolvedLogisticsByOrderId: Map<String, List<String>> = emptyMap(),
     val rawOrdersByTab: Map<OrderTab, List<OrderItem>> = emptyMap(),
     val timeFiltersByTab: Map<OrderTab, TimeFilterState> = mapOf(
         OrderTab.PENDING_SHIPMENT to TimeFilterState(),
@@ -44,7 +58,10 @@ data class OrdersUiState(
     val filteredOrders: List<OrderItem> = emptyList(),
     val totalFilteredAmount: Double = 0.0,
     val errorMessage: String? = null,
-    val logisticsState: LogisticsState = LogisticsState.Idle
+    val logisticsState: LogisticsState = LogisticsState.Idle,
+    val inlineTrackingState: InlineTrackingState = InlineTrackingState.Idle,
+    val activeSilentEngineRequest: ActiveSilentEngineRequest? = null,
+    val orderDetailState: OrderDetailUiState = OrderDetailUiState.Closed
 ) {
     val activeTimeFilter: TimeFilterState
         get() = timeFiltersByTab[selectedTab] ?: TimeFilterState()
@@ -52,23 +69,85 @@ data class OrdersUiState(
     val lastSyncMs: Long?
         get() = lastSyncMsByTab[selectedTab]
 
+    val averageOrderPrice: Double
+        get() = if (filteredOrders.isNotEmpty()) totalFilteredAmount / filteredOrders.size else 0.0
+
     val tabCounts: Map<OrderTab, Int>
-        get() = rawOrdersByTab.mapValues { it.value.size }
+        get() = rawOrdersByTab.mapValues { (_, orders) ->
+            orders.count { OrderJsonParser.matchesProvinceScope(it.province, selectedProvinceScope) }
+        }
+
+    val provinceCountsForCurrentTab: Map<ProvinceScope, Int>
+        get() {
+            val orders = rawOrdersByTab[selectedTab] ?: return emptyMap()
+            var gdCount = 0
+            var nonGdCount = 0
+            for (item in orders) {
+                if (OrderJsonParser.isGuangdongProvince(item.province)) {
+                    gdCount++
+                } else {
+                    nonGdCount++
+                }
+            }
+            return mapOf(
+                ProvinceScope.GUANGDONG to gdCount,
+                ProvinceScope.NON_GUANGDONG to nonGdCount
+            )
+        }
 }
 
 class OrderViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = OrderRepository(
         sessionStore = SessionStore(application.applicationContext),
-        apiClient = OrderApiClient()
+        apiClient = OrderApiClient(),
+        snapshotCache = OrderSnapshotCache(application.applicationContext)
     )
+
+    private val sharedTraceCache = TrackingTraceCache()
+    private val engineNonceCounter = AtomicInteger(0)
 
     private val _uiState = MutableStateFlow(OrdersUiState())
     val uiState: StateFlow<OrdersUiState> = _uiState.asStateFlow()
 
+    private val batchCoordinator = BatchTrackingCoordinator(
+        repository = repository,
+        sharedTraceCache = sharedTraceCache,
+        scope = viewModelScope,
+        allocateEngineNonce = { engineNonceCounter.incrementAndGet() },
+        onDispatchEngineRequest = { request ->
+            _uiState.update { current ->
+                if (request == null && current.activeSilentEngineRequest?.source != SilentQuerySource.BATCH_QUEUE) {
+                    current
+                } else {
+                    current.copy(activeSilentEngineRequest = request)
+                }
+            }
+        },
+        onLogisticsDiscovered = { snapshot ->
+            _uiState.update { current ->
+                current.copy(
+                    resolvedLogisticsByOrderId = current.resolvedLogisticsByOrderId + snapshot
+                )
+            }
+        },
+        onAuthExpired = {
+            viewModelScope.launch {
+                repository.clearAuthToken()
+                startAutoLogin()
+            }
+        }
+    )
+    val batchUiState: StateFlow<BatchTrackingUiState> = batchCoordinator.uiState
+
     private var activeFetchJob: Job? = null
+    private var prefetchJob: Job? = null
     private var silentAuthTimeoutJob: Job? = null
     private var logisticsJob: Job? = null
+    private var orderDetailJob: Job? = null
+    private var logisticsSearchJob: Job? = null
+
+    private val trackingLikeRegex = Regex("""[A-Za-z0-9]{3,}""")
 
     init {
         bootstrapSessionAndLoad()
@@ -77,38 +156,342 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
     private fun bootstrapSessionAndLoad() {
         viewModelScope.launch {
             val session = repository.loadStoredSession()
-            _uiState.update {
-                it.copy(
+            val snapshot = repository.loadPersistedSnapshot(session.account)
+            val snapshotRawByTab = snapshot?.tabs?.mapValues { it.value.orders }.orEmpty()
+            val snapshotSyncByTab = snapshot?.tabs?.mapValues { it.value.fetchedAtMs }.orEmpty()
+            val snapshotLogistics = snapshot?.logisticsByOrderId?.mapValues { it.value.numbers }.orEmpty()
+
+            _uiState.update { state ->
+                val activeRaw = snapshotRawByTab[state.selectedTab].orEmpty()
+                val hasWarmActiveTab = snapshotRawByTab.containsKey(state.selectedTab)
+                val filtered = applyFilters(
+                    orders = activeRaw,
+                    provinceScope = state.selectedProvinceScope,
+                    timeFilter = state.activeTimeFilter,
+                    searchQuery = state.searchQuery,
+                    resolvedLogistics = snapshotLogistics
+                )
+                state.copy(
                     account = session.account,
                     password = session.password,
-                    authStatus = if (session.token.isNotBlank()) AuthStatus.AUTHENTICATED else AuthStatus.LOGGING_IN
+                    authStatus = if (session.token.isNotBlank()) AuthStatus.AUTHENTICATED else AuthStatus.LOGGING_IN,
+                    rawOrdersByTab = snapshotRawByTab,
+                    lastSyncMsByTab = snapshotSyncByTab,
+                    resolvedLogisticsByOrderId = snapshotLogistics,
+                    filteredOrders = filtered,
+                    totalFilteredAmount = filtered.sumOf { it.price },
+                    isLoading = !hasWarmActiveTab,
+                    isRefreshing = hasWarmActiveTab
                 )
             }
+
             if (session.token.isNotBlank()) {
-                loadOrdersForTab(_uiState.value.selectedTab, forceRefresh = false)
+                loadOrdersForTab(_uiState.value.selectedTab, forceRefresh = true)
             } else {
                 startAutoLogin()
             }
         }
     }
 
+    fun onAppForegrounded() {
+        val state = _uiState.value
+        if (state.authStatus != AuthStatus.AUTHENTICATED) return
+        if (state.isLoading || state.isRefreshing) return
+        val lastSync = state.lastSyncMs ?: 0L
+        if (System.currentTimeMillis() - lastSync >= OrderRepository.CACHE_TTL_MS) {
+            loadOrdersForTab(state.selectedTab, forceRefresh = true, fromPullToRefresh = true)
+        }
+    }
+
+    fun selectProvinceScope(scope: ProvinceScope) {
+        if (_uiState.value.selectedProvinceScope == scope) return
+        logisticsSearchJob?.cancel()
+        _uiState.update { state ->
+            val raw = state.rawOrdersByTab[state.selectedTab].orEmpty()
+            val filtered = applyFilters(
+                orders = raw,
+                provinceScope = scope,
+                timeFilter = state.activeTimeFilter,
+                searchQuery = state.searchQuery,
+                resolvedLogistics = state.resolvedLogisticsByOrderId
+            )
+            state.copy(
+                selectedProvinceScope = scope,
+                filteredOrders = filtered,
+                totalFilteredAmount = filtered.sumOf { it.price },
+                isSearchingLogistics = false,
+                logisticsSearchStatus = ""
+            )
+        }
+        val state = _uiState.value
+        batchCoordinator.syncProvinceScope(scope)
+        if (state.searchQuery.isNotBlank()) {
+            maybeEnrichLogisticsForSearch(state.searchQuery, state.selectedTab, scope)
+        }
+    }
+
+    fun prepareBatchTrackingScreen() {
+        batchCoordinator.syncProvinceScope(_uiState.value.selectedProvinceScope)
+    }
+
+    fun selectBatchTimePreset(preset: BatchTimePreset) = batchCoordinator.selectTimePreset(preset)
+
+    fun applyBatchCustomTimeRange(startMs: Long?, endMs: Long?) =
+        batchCoordinator.applyCustomTimeRange(startMs, endMs)
+
+    fun dismissBatchCustomTimeSheet() = batchCoordinator.dismissCustomTimeSheet()
+
+    fun reloadBatchCurrentRange() = batchCoordinator.reloadCurrentRange()
+
+    fun selectBatchTab(tab: BatchTrackingTab) = batchCoordinator.selectTab(tab)
+
+    fun startOrResumeBatchQuery() = batchCoordinator.startBatchQuery(retryAll = false)
+
+    fun retryAllBatchQuery() = batchCoordinator.startBatchQuery(retryAll = true)
+
+    fun retryFailedAndNoTraceBatch() = batchCoordinator.retryFailedAndNoTrace()
+
+    fun querySingleBatchItem(itemId: String) = batchCoordinator.querySingleItem(itemId)
+
+    fun pauseBatchQuery() = batchCoordinator.pauseBatchQuery()
+
+    fun onSilentEngineProgress(nonce: Int, message: String) {
+        val active = _uiState.value.activeSilentEngineRequest ?: return
+        if (active.nonce != nonce) return
+        when (active.source) {
+            SilentQuerySource.SINGLE_SHEET -> {
+                _uiState.update { state ->
+                    if (state.activeSilentEngineRequest?.nonce != nonce) return@update state
+                    state.copy(
+                        inlineTrackingState = InlineTrackingState.Loading(
+                            trackingNumber = active.trackingNumber,
+                            statusText = message
+                        )
+                    )
+                }
+            }
+            SilentQuerySource.BATCH_QUEUE -> batchCoordinator.onWorkerProgress(nonce, message)
+        }
+    }
+
+    fun onSilentEngineOutcome(nonce: Int, outcome: BatchQueryOutcome) {
+        val active = _uiState.value.activeSilentEngineRequest ?: return
+        if (active.nonce != nonce) return
+        if (outcome is BatchQueryOutcome.HasTrace) {
+            sharedTraceCache.put(outcome.result)
+        }
+        when (active.source) {
+            SilentQuerySource.SINGLE_SHEET -> {
+                val nextInline = when (outcome) {
+                    is BatchQueryOutcome.HasTrace -> InlineTrackingState.Success(outcome.result)
+                    is BatchQueryOutcome.NoTrace -> InlineTrackingState.Error(
+                        trackingNumber = active.trackingNumber,
+                        message = outcome.reason,
+                        suggestManualPage = true
+                    )
+                    is BatchQueryOutcome.Abnormal -> InlineTrackingState.Error(
+                        trackingNumber = active.trackingNumber,
+                        message = outcome.reason,
+                        suggestManualPage = true
+                    )
+                }
+                _uiState.update { state ->
+                    if (state.activeSilentEngineRequest?.nonce != nonce) return@update state
+                    state.copy(
+                        inlineTrackingState = nextInline,
+                        activeSilentEngineRequest = null
+                    )
+                }
+            }
+            SilentQuerySource.BATCH_QUEUE -> batchCoordinator.onWorkerOutcome(nonce, outcome)
+        }
+    }
+
+    fun startSingleSilentTracking(trackingNo: String, forceRefresh: Boolean) {
+        val cleanNo = trackingNo.trim()
+        if (cleanNo.isBlank()) return
+        if (!forceRefresh) {
+            val cached = sharedTraceCache.getFresh(cleanNo)
+            if (cached != null) {
+                _uiState.update { state ->
+                    val clearedReq = if (state.activeSilentEngineRequest?.source == SilentQuerySource.SINGLE_SHEET) {
+                        null
+                    } else {
+                        state.activeSilentEngineRequest
+                    }
+                    state.copy(
+                        activeSilentEngineRequest = clearedReq,
+                        inlineTrackingState = InlineTrackingState.Success(cached)
+                    )
+                }
+                return
+            }
+        }
+        batchCoordinator.pauseBatchQuery()
+        val nonce = engineNonceCounter.incrementAndGet()
+        _uiState.update {
+            it.copy(
+                activeSilentEngineRequest = ActiveSilentEngineRequest(
+                    nonce = nonce,
+                    trackingNumber = cleanNo,
+                    forceFullReload = forceRefresh,
+                    source = SilentQuerySource.SINGLE_SHEET
+                ),
+                inlineTrackingState = InlineTrackingState.Loading(
+                    trackingNumber = cleanNo,
+                    statusText = "正在静默查询中国邮政实时轨迹…"
+                )
+            )
+        }
+    }
+
+    fun cancelSingleSilentTracking() {
+        _uiState.update { state ->
+            val nextReq = if (state.activeSilentEngineRequest?.source == SilentQuerySource.SINGLE_SHEET) {
+                null
+            } else {
+                state.activeSilentEngineRequest
+            }
+            state.copy(activeSilentEngineRequest = nextReq)
+        }
+    }
+
     fun selectTab(tab: OrderTab) {
         if (_uiState.value.selectedTab == tab) return
         activeFetchJob?.cancel()
+        prefetchJob?.cancel()
+        logisticsSearchJob?.cancel()
         _uiState.update { state ->
             val raw = state.rawOrdersByTab[tab]
             val filter = state.timeFiltersByTab[tab] ?: TimeFilterState()
-            val filtered = raw?.let { TimeFilterUtils.applyTimeFilter(it, filter) } ?: emptyList()
+            val filtered = raw?.let {
+                applyFilters(
+                    orders = it,
+                    provinceScope = state.selectedProvinceScope,
+                    timeFilter = filter,
+                    searchQuery = state.searchQuery,
+                    resolvedLogistics = state.resolvedLogisticsByOrderId
+                )
+            } ?: emptyList()
             state.copy(
                 selectedTab = tab,
                 filteredOrders = filtered,
                 totalFilteredAmount = filtered.sumOf { it.price },
+                isSearchingLogistics = false,
+                logisticsSearchStatus = "",
                 errorMessage = null
             )
         }
         val hasFreshCache = repository.getCachedOrders(tab) != null
         if (!hasFreshCache || _uiState.value.rawOrdersByTab[tab] == null) {
             loadOrdersForTab(tab, forceRefresh = false)
+        } else {
+            val state = _uiState.value
+            maybeEnrichLogisticsForSearch(state.searchQuery, tab, state.selectedProvinceScope)
+        }
+    }
+
+    fun updateSearchQuery(query: String) {
+        _uiState.update { state ->
+            val raw = state.rawOrdersByTab[state.selectedTab].orEmpty()
+            val filtered = applyFilters(
+                orders = raw,
+                provinceScope = state.selectedProvinceScope,
+                timeFilter = state.activeTimeFilter,
+                searchQuery = query,
+                resolvedLogistics = state.resolvedLogisticsByOrderId
+            )
+            state.copy(
+                searchQuery = query,
+                filteredOrders = filtered,
+                totalFilteredAmount = filtered.sumOf { it.price },
+                isSearchingLogistics = if (query.isBlank()) false else state.isSearchingLogistics,
+                logisticsSearchStatus = if (query.isBlank()) "" else state.logisticsSearchStatus
+            )
+        }
+        val state = _uiState.value
+        maybeEnrichLogisticsForSearch(query, state.selectedTab, state.selectedProvinceScope)
+    }
+
+    fun clearSearchQuery() {
+        logisticsSearchJob?.cancel()
+        updateSearchQuery("")
+    }
+
+    private fun maybeEnrichLogisticsForSearch(
+        query: String,
+        tab: OrderTab,
+        provinceScope: ProvinceScope
+    ) {
+        logisticsSearchJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.length < 3 || !trackingLikeRegex.containsMatchIn(trimmed)) {
+            _uiState.update { it.copy(isSearchingLogistics = false, logisticsSearchStatus = "") }
+            return
+        }
+
+        val state = _uiState.value
+        val scopedRaw = state.rawOrdersByTab[tab].orEmpty().filter {
+            OrderJsonParser.matchesProvinceScope(it.province, provinceScope)
+        }
+        val candidates = TimeFilterUtils.applyTimeFilter(
+            scopedRaw,
+            state.timeFiltersByTab[tab] ?: TimeFilterState()
+        )
+        val needsEnrich = candidates.any { order ->
+            order.id.isNotBlank() &&
+                order.listLogisticsNumbers.isEmpty() &&
+                !state.resolvedLogisticsByOrderId.containsKey(order.id)
+        }
+        if (!needsEnrich) {
+            _uiState.update { it.copy(isSearchingLogistics = false, logisticsSearchStatus = "") }
+            return
+        }
+
+        logisticsSearchJob = viewModelScope.launch {
+            delay(320L)
+            _uiState.update {
+                it.copy(
+                    isSearchingLogistics = true,
+                    logisticsSearchStatus = "正在检索物流号…"
+                )
+            }
+            try {
+                repository.enrichMissingLogisticsForOrders(candidates) { orderId, numbers, done, total ->
+                    _uiState.update { current ->
+                        val updatedResolved = if (numbers.isNotEmpty() || !current.resolvedLogisticsByOrderId.containsKey(orderId)) {
+                            current.resolvedLogisticsByOrderId + (orderId to numbers)
+                        } else {
+                            current.resolvedLogisticsByOrderId
+                        }
+                        val activeRaw = current.rawOrdersByTab[current.selectedTab].orEmpty()
+                        val filtered = applyFilters(
+                            orders = activeRaw,
+                            provinceScope = current.selectedProvinceScope,
+                            timeFilter = current.activeTimeFilter,
+                            searchQuery = current.searchQuery,
+                            resolvedLogistics = updatedResolved
+                        )
+                        current.copy(
+                            resolvedLogisticsByOrderId = updatedResolved,
+                            filteredOrders = filtered,
+                            totalFilteredAmount = filtered.sumOf { it.price },
+                            logisticsSearchStatus = "正在检索物流号 $done/$total"
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Keep any matched results already discovered
+            } finally {
+                _uiState.update {
+                    it.copy(
+                        isSearchingLogistics = false,
+                        logisticsSearchStatus = ""
+                    )
+                }
+            }
         }
     }
 
@@ -190,6 +573,9 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateCredentialsAndRelogin(account: String, password: String) {
         viewModelScope.launch {
+            prefetchJob?.cancel()
+            batchCoordinator.pauseBatchQuery()
+            sharedTraceCache.clear()
             repository.saveCredentials(account, password)
             _uiState.update {
                 it.copy(
@@ -197,22 +583,14 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                     password = password,
                     showAccountSheet = false,
                     rawOrdersByTab = emptyMap(),
+                    lastSyncMsByTab = emptyMap(),
+                    resolvedLogisticsByOrderId = emptyMap(),
                     filteredOrders = emptyList(),
                     totalFilteredAmount = 0.0,
-                    errorMessage = null
-                )
-            }
-            startAutoLogin()
-        }
-    }
-
-    fun forceRelogin() {
-        viewModelScope.launch {
-            repository.clearAuthToken()
-            _uiState.update {
-                it.copy(
-                    showAccountSheet = false,
-                    errorMessage = null
+                    errorMessage = null,
+                    inlineTrackingState = InlineTrackingState.Idle,
+                    activeSilentEngineRequest = null,
+                    orderDetailState = OrderDetailUiState.Closed
                 )
             }
             startAutoLogin()
@@ -263,13 +641,30 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
     fun viewLogistics(order: OrderItem) {
         if (!order.isShipped) return
         logisticsJob?.cancel()
-        _uiState.update { it.copy(logisticsState = LogisticsState.Loading(order)) }
+        _uiState.update { state ->
+            val nextReq = if (state.activeSilentEngineRequest?.source == SilentQuerySource.SINGLE_SHEET) {
+                null
+            } else {
+                state.activeSilentEngineRequest
+            }
+            state.copy(
+                logisticsState = LogisticsState.Loading(order),
+                inlineTrackingState = InlineTrackingState.Idle,
+                activeSilentEngineRequest = nextReq
+            )
+        }
         logisticsJob = viewModelScope.launch {
             val result = repository.fetchLogisticsForOrder(order)
             result.fold(
                 onSuccess = { parsed ->
-                    _uiState.update {
-                        it.copy(
+                    _uiState.update { state ->
+                        val updatedResolved = if (order.id.isNotBlank()) {
+                            state.resolvedLogisticsByOrderId + (order.id to parsed.numbers)
+                        } else {
+                            state.resolvedLogisticsByOrderId
+                        }
+                        state.copy(
+                            resolvedLogisticsByOrderId = updatedResolved,
                             logisticsState = LogisticsState.Success(
                                 order = order,
                                 numbers = parsed.numbers,
@@ -285,8 +680,14 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                             val retry = repository.fetchLogisticsForOrder(order)
                             retry.fold(
                                 onSuccess = { parsed ->
-                                    _uiState.update {
-                                        it.copy(
+                                    _uiState.update { state ->
+                                        val updatedResolved = if (order.id.isNotBlank()) {
+                                            state.resolvedLogisticsByOrderId + (order.id to parsed.numbers)
+                                        } else {
+                                            state.resolvedLogisticsByOrderId
+                                        }
+                                        state.copy(
+                                            resolvedLogisticsByOrderId = updatedResolved,
                                             logisticsState = LogisticsState.Success(
                                                 order = order,
                                                 numbers = parsed.numbers,
@@ -324,17 +725,147 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissLogisticsSheet() {
         logisticsJob?.cancel()
-        _uiState.update { it.copy(logisticsState = LogisticsState.Idle) }
+        _uiState.update { state ->
+            val nextReq = if (state.activeSilentEngineRequest?.source == SilentQuerySource.SINGLE_SHEET) {
+                null
+            } else {
+                state.activeSilentEngineRequest
+            }
+            state.copy(
+                logisticsState = LogisticsState.Idle,
+                inlineTrackingState = InlineTrackingState.Idle,
+                activeSilentEngineRequest = nextReq
+            )
+        }
+    }
+
+    fun openOrderDetail(order: OrderItem) {
+        orderDetailJob?.cancel()
+        val cached = repository.getCachedOrderDetail(order.id)
+        if (cached != null) {
+            _uiState.update {
+                it.copy(
+                    orderDetailState = OrderDetailUiState.Success(
+                        previewOrder = order,
+                        detail = cached,
+                        isRefreshing = false
+                    )
+                )
+            }
+            return
+        }
+        _uiState.update {
+            it.copy(orderDetailState = OrderDetailUiState.Loading(previewOrder = order))
+        }
+        fetchOrderDetailInternal(order = order, forceRefresh = false)
+    }
+
+    fun refreshOrderDetail() {
+        val current = _uiState.value.orderDetailState
+        val order = when (current) {
+            is OrderDetailUiState.Success -> current.previewOrder
+            is OrderDetailUiState.Error -> current.previewOrder
+            is OrderDetailUiState.Loading -> current.previewOrder
+            OrderDetailUiState.Closed -> return
+        }
+        orderDetailJob?.cancel()
+        _uiState.update { state ->
+            val nextState = when (val cur = state.orderDetailState) {
+                is OrderDetailUiState.Success -> cur.copy(isRefreshing = true)
+                else -> OrderDetailUiState.Loading(previewOrder = order)
+            }
+            state.copy(orderDetailState = nextState)
+        }
+        fetchOrderDetailInternal(order = order, forceRefresh = true)
+    }
+
+    fun dismissOrderDetail() {
+        orderDetailJob?.cancel()
+        _uiState.update { it.copy(orderDetailState = OrderDetailUiState.Closed) }
+    }
+
+    private fun fetchOrderDetailInternal(order: OrderItem, forceRefresh: Boolean) {
+        orderDetailJob = viewModelScope.launch {
+            val result = repository.fetchFullOrderDetail(order = order, forceRefresh = forceRefresh)
+            result.fold(
+                onSuccess = { detail ->
+                    _uiState.update { state ->
+                        if (state.orderDetailState is OrderDetailUiState.Closed) return@update state
+                        val logisticsSnapshot = repository.getCachedLogisticsSnapshot()
+                        state.copy(
+                            resolvedLogisticsByOrderId = state.resolvedLogisticsByOrderId + logisticsSnapshot,
+                            orderDetailState = OrderDetailUiState.Success(
+                                previewOrder = order,
+                                detail = detail,
+                                isRefreshing = false
+                            )
+                        )
+                    }
+                },
+                onFailure = { error ->
+                    if (error is AuthExpiredException) {
+                        val relogin = repository.attemptDirectLogin()
+                        if (relogin != null) {
+                            val retry = repository.fetchFullOrderDetail(order = order, forceRefresh = true)
+                            retry.fold(
+                                onSuccess = { detail ->
+                                    _uiState.update { state ->
+                                        if (state.orderDetailState is OrderDetailUiState.Closed) return@update state
+                                        val logisticsSnapshot = repository.getCachedLogisticsSnapshot()
+                                        state.copy(
+                                            resolvedLogisticsByOrderId = state.resolvedLogisticsByOrderId + logisticsSnapshot,
+                                            orderDetailState = OrderDetailUiState.Success(
+                                                previewOrder = order,
+                                                detail = detail,
+                                                isRefreshing = false
+                                            )
+                                        )
+                                    }
+                                },
+                                onFailure = { retryErr ->
+                                    _uiState.update { state ->
+                                        if (state.orderDetailState is OrderDetailUiState.Closed) return@update state
+                                        state.copy(
+                                            orderDetailState = OrderDetailUiState.Error(
+                                                previewOrder = order,
+                                                message = retryErr.message ?: "订单详情读取失败，请重试"
+                                            )
+                                        )
+                                    }
+                                }
+                            )
+                            return@launch
+                        }
+                    }
+                    _uiState.update { state ->
+                        if (state.orderDetailState is OrderDetailUiState.Closed) return@update state
+                        val cur = state.orderDetailState
+                        if (cur is OrderDetailUiState.Success) {
+                            state.copy(orderDetailState = cur.copy(isRefreshing = false))
+                        } else {
+                            state.copy(
+                                orderDetailState = OrderDetailUiState.Error(
+                                    previewOrder = order,
+                                    message = error.message ?: "订单详情读取失败，请检查网络后重试"
+                                )
+                            )
+                        }
+                    }
+                }
+            )
+        }
     }
 
     private fun startAutoLogin() {
         activeFetchJob?.cancel()
+        prefetchJob?.cancel()
         silentAuthTimeoutJob?.cancel()
-        _uiState.update {
-            it.copy(
+        _uiState.update { state ->
+            val hasWarmData = state.rawOrdersByTab[state.selectedTab] != null
+            state.copy(
                 authStatus = AuthStatus.LOGGING_IN,
-                isLoading = true,
-                isRefreshing = false,
+                isLoading = !hasWarmData,
+                isRefreshing = hasWarmData,
                 errorMessage = null,
                 scanProgress = ScanProgress(statusText = "正在自动登录寄信后台…")
             )
@@ -350,7 +881,6 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 loadOrdersForTab(_uiState.value.selectedTab, forceRefresh = true)
             } else {
-                // Direct REST route didn't match; invoke silent background WebView auto-login
                 _uiState.update {
                     it.copy(
                         runSilentWebAuth = true,
@@ -382,18 +912,21 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         activeFetchJob?.cancel()
         activeFetchJob = viewModelScope.launch {
+            val activeProvince = _uiState.value.selectedProvinceScope
+            val scopeLabel = if (activeProvince == ProvinceScope.GUANGDONG) "广东省" else "非广东省"
             _uiState.update { state ->
                 val hasExistingData = state.rawOrdersByTab[tab] != null
                 state.copy(
                     isLoading = !fromPullToRefresh && !hasExistingData,
                     isRefreshing = fromPullToRefresh || (forceRefresh && hasExistingData),
                     errorMessage = null,
-                    scanProgress = ScanProgress(statusText = "正在筛选广东省订单…")
+                    scanProgress = ScanProgress(statusText = "正在筛选${scopeLabel}订单…")
                 )
             }
             try {
-                val cached = repository.fetchGuangdongOrders(
+                val cached = repository.fetchOrdersForTab(
                     tab = tab,
+                    activeProvinceScope = activeProvince,
                     forceRefresh = forceRefresh,
                     onProgress = { progress ->
                         if (_uiState.value.selectedTab == tab) {
@@ -401,17 +934,26 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 )
+                val cachedLogistics = repository.getCachedLogisticsSnapshot()
                 _uiState.update { state ->
                     val updatedRaw = state.rawOrdersByTab + (tab to cached.orders)
                     val updatedSync = state.lastSyncMsByTab + (tab to cached.fetchedAtMs)
+                    val mergedLogistics = state.resolvedLogisticsByOrderId + cachedLogistics
                     val activeTab = state.selectedTab
                     val activeRaw = updatedRaw[activeTab].orEmpty()
                     val activeFilter = state.timeFiltersByTab[activeTab] ?: TimeFilterState()
-                    val filtered = TimeFilterUtils.applyTimeFilter(activeRaw, activeFilter)
+                    val filtered = applyFilters(
+                        orders = activeRaw,
+                        provinceScope = state.selectedProvinceScope,
+                        timeFilter = activeFilter,
+                        searchQuery = state.searchQuery,
+                        resolvedLogistics = mergedLogistics
+                    )
                     state.copy(
                         authStatus = AuthStatus.AUTHENTICATED,
                         isLoading = false,
                         isRefreshing = false,
+                        resolvedLogisticsByOrderId = mergedLogistics,
                         rawOrdersByTab = updatedRaw,
                         lastSyncMsByTab = updatedSync,
                         filteredOrders = filtered,
@@ -419,19 +961,87 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                         errorMessage = null
                     )
                 }
+                val current = _uiState.value
+                if (current.searchQuery.isNotBlank()) {
+                    maybeEnrichLogisticsForSearch(current.searchQuery, tab, current.selectedProvinceScope)
+                }
+                scheduleBackgroundPrefetchOtherTab(completedTab = tab)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: AuthExpiredException) {
                 repository.clearAuthToken()
                 startAutoLogin()
             } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
+                _uiState.update { state ->
+                    val hasWarmData = state.rawOrdersByTab[tab] != null
+                    state.copy(
                         isLoading = false,
                         isRefreshing = false,
-                        errorMessage = e.message ?: "订单数据加载失败，请检查网络后重试"
+                        errorMessage = if (hasWarmData) null else (e.message ?: "订单数据加载失败，请检查网络后重试")
                     )
                 }
+            }
+        }
+    }
+
+    /**
+     * Silently prefetches the inactive OrderTab at low priority right after the active tab syncs
+     * so switching between 待发货 and 近两天已发货 is instantaneous with zero spinner wait.
+     */
+    private fun scheduleBackgroundPrefetchOtherTab(completedTab: OrderTab) {
+        val otherTab = if (completedTab == OrderTab.PENDING_SHIPMENT) {
+            OrderTab.RECENT_SHIPPED
+        } else {
+            OrderTab.PENDING_SHIPMENT
+        }
+        if (repository.getCachedOrders(otherTab, maxAgeMs = OrderRepository.PREFETCH_SKIP_TTL_MS) != null) {
+            return
+        }
+        if (batchUiState.value.isPreparingOrders || batchUiState.value.isBatchRunning) {
+            return
+        }
+        prefetchJob?.cancel()
+        prefetchJob = viewModelScope.launch {
+            delay(600L)
+            if (_uiState.value.authStatus != AuthStatus.AUTHENTICATED) return@launch
+            if (batchUiState.value.isPreparingOrders || batchUiState.value.isBatchRunning) return@launch
+            try {
+                val activeProvince = _uiState.value.selectedProvinceScope
+                val cached = repository.fetchOrdersForTab(
+                    tab = otherTab,
+                    activeProvinceScope = activeProvince,
+                    forceRefresh = false,
+                    onProgress = {}
+                )
+                val cachedLogistics = repository.getCachedLogisticsSnapshot()
+                _uiState.update { state ->
+                    val updatedRaw = state.rawOrdersByTab + (otherTab to cached.orders)
+                    val updatedSync = state.lastSyncMsByTab + (otherTab to cached.fetchedAtMs)
+                    val mergedLogistics = state.resolvedLogisticsByOrderId + cachedLogistics
+                    val activeTab = state.selectedTab
+                    val filtered = if (activeTab == otherTab) {
+                        applyFilters(
+                            orders = cached.orders,
+                            provinceScope = state.selectedProvinceScope,
+                            timeFilter = state.activeTimeFilter,
+                            searchQuery = state.searchQuery,
+                            resolvedLogistics = mergedLogistics
+                        )
+                    } else {
+                        state.filteredOrders
+                    }
+                    state.copy(
+                        rawOrdersByTab = updatedRaw,
+                        lastSyncMsByTab = updatedSync,
+                        resolvedLogisticsByOrderId = mergedLogistics,
+                        filteredOrders = filtered,
+                        totalFilteredAmount = if (activeTab == otherTab) filtered.sumOf { it.price } else state.totalFilteredAmount
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Silent best-effort prefetch: never surface errors for background tab warm-up
             }
         }
     }
@@ -440,12 +1050,62 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { state ->
             val updatedFilters = state.timeFiltersByTab + (tab to newFilter)
             val raw = state.rawOrdersByTab[tab].orEmpty()
-            val filtered = TimeFilterUtils.applyTimeFilter(raw, newFilter)
+            val filtered = applyFilters(
+                orders = raw,
+                provinceScope = state.selectedProvinceScope,
+                timeFilter = newFilter,
+                searchQuery = state.searchQuery,
+                resolvedLogistics = state.resolvedLogisticsByOrderId
+            )
             state.copy(
                 timeFiltersByTab = updatedFilters,
                 filteredOrders = if (state.selectedTab == tab) filtered else state.filteredOrders,
                 totalFilteredAmount = if (state.selectedTab == tab) filtered.sumOf { it.price } else state.totalFilteredAmount
             )
+        }
+        val state = _uiState.value
+        if (state.searchQuery.isNotBlank()) {
+            maybeEnrichLogisticsForSearch(state.searchQuery, tab, state.selectedProvinceScope)
+        }
+    }
+
+    private fun applyFilters(
+        orders: List<OrderItem>,
+        provinceScope: ProvinceScope,
+        timeFilter: TimeFilterState,
+        searchQuery: String,
+        resolvedLogistics: Map<String, List<String>>
+    ): List<OrderItem> = filterOrders(
+        orders = orders,
+        provinceScope = provinceScope,
+        timeFilter = timeFilter,
+        searchQuery = searchQuery,
+        resolvedLogistics = resolvedLogistics
+    )
+
+    companion object {
+        fun filterOrders(
+            orders: List<OrderItem>,
+            provinceScope: ProvinceScope,
+            timeFilter: TimeFilterState,
+            searchQuery: String,
+            resolvedLogistics: Map<String, List<String>>
+        ): List<OrderItem> {
+            val provinceFiltered = orders.filter {
+                OrderJsonParser.matchesProvinceScope(it.province, provinceScope)
+            }
+            val timeFiltered = TimeFilterUtils.applyTimeFilter(provinceFiltered, timeFilter)
+            val q = searchQuery.trim()
+            if (q.isEmpty()) return timeFiltered
+
+            return timeFiltered.filter { order ->
+                order.senderName.contains(q, ignoreCase = true) ||
+                    order.receiverName.contains(q, ignoreCase = true) ||
+                    order.listLogisticsNumbers.any { it.contains(q, ignoreCase = true) } ||
+                    order.listLogisticsRawNote.contains(q, ignoreCase = true) ||
+                    resolvedLogistics[order.id].orEmpty().any { it.contains(q, ignoreCase = true) } ||
+                    order.orderNo.contains(q, ignoreCase = true)
+            }
         }
     }
 }

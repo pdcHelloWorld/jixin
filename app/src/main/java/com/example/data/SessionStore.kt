@@ -7,6 +7,8 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.BuildConfig
+import com.example.model.TrackingChannel
+import com.example.model.TrackingSettings
 import kotlinx.coroutines.flow.first
 
 private val Context.sessionDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -29,6 +31,8 @@ class SessionStore(private val context: Context) {
         val API_PREFIX = stringPreferencesKey("api_prefix")
         val ACCOUNT = stringPreferencesKey("admin_account")
         val PASSWORD = stringPreferencesKey("admin_password")
+        val TRACKING_CHANNEL = stringPreferencesKey("tracking_channel")
+        val CHINA_POST_PHONE_TAIL = stringPreferencesKey("china_post_phone_tail")
     }
 
     suspend fun loadSession(): StoredSession {
@@ -42,6 +46,25 @@ class SessionStore(private val context: Context) {
             account = savedAccount.ifEmpty { BuildConfig.YZW_ADMIN_ACCOUNT },
             password = savedPassword.ifEmpty { BuildConfig.YZW_ADMIN_PASSWORD }
         )
+    }
+
+    suspend fun loadTrackingSettings(): TrackingSettings {
+        val prefs = context.sessionDataStore.data.first()
+        val channel = TrackingChannel.fromStorageKey(prefs[Keys.TRACKING_CHANNEL])
+        val savedTail = prefs[Keys.CHINA_POST_PHONE_TAIL].orEmpty().filter { it.isDigit() }.takeLast(4)
+        return TrackingSettings(
+            channel = channel,
+            chinaPostPhoneTail = savedTail.ifBlank { TrackingSettings.DEFAULT_CHINA_POST_PHONE_TAIL }
+        )
+    }
+
+    suspend fun saveTrackingSettings(channel: TrackingChannel, chinaPostPhoneTail: String) {
+        val cleanTail = chinaPostPhoneTail.filter { it.isDigit() }.takeLast(4)
+            .ifBlank { TrackingSettings.DEFAULT_CHINA_POST_PHONE_TAIL }
+        context.sessionDataStore.edit { prefs ->
+            prefs[Keys.TRACKING_CHANNEL] = channel.storageKey
+            prefs[Keys.CHINA_POST_PHONE_TAIL] = cleanTail
+        }
     }
 
     suspend fun saveAuthToken(token: String, cookies: String = "", apiPrefix: String? = null) {

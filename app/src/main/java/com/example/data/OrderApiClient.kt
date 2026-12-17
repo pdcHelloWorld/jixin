@@ -176,4 +176,43 @@ class OrderApiClient {
             Result.failure(IOException("获取物流单号超时，请重试", e))
         }
     }
+
+    suspend fun fetchFullOrderDetail(
+        fallbackOrder: com.example.model.OrderItem,
+        token: String,
+        cookies: String,
+        apiPrefix: String
+    ): Result<ParsedOrderDetailBundle> = withContext(Dispatchers.IO) {
+        val cleanPrefix = apiPrefix.trimEnd('/')
+        val url = "$BASE_ORIGIN$cleanPrefix/order/detail".toHttpUrl()
+            .newBuilder()
+            .addQueryParameter("id", fallbackOrder.id)
+            .addQueryParameter("_", System.currentTimeMillis().toString())
+            .build()
+
+        val requestBuilder = Request.Builder()
+            .url(url)
+            .get()
+            .header("Accept", "application/json, text/plain, */*")
+            .header("Referer", ADMIN_ORDER_PAGE_URL)
+        if (token.isNotBlank()) {
+            requestBuilder.header("token", token)
+        }
+        if (cookies.isNotBlank()) {
+            requestBuilder.header("Cookie", cookies)
+        }
+
+        try {
+            client.newCall(requestBuilder.build()).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                OrderDetailParser.parseFullDetailResponse(
+                    body = body,
+                    fallbackOrder = fallbackOrder,
+                    httpCode = response.code
+                )
+            }
+        } catch (e: IOException) {
+            Result.failure(IOException("获取订单详情超时，请检查网络后重试", e))
+        }
+    }
 }

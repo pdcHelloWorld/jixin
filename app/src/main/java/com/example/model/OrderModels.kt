@@ -1,8 +1,15 @@
 package com.example.model
 
+import androidx.compose.runtime.Immutable
+
 enum class OrderTab {
     PENDING_SHIPMENT,
     RECENT_SHIPPED
+}
+
+enum class ProvinceScope {
+    GUANGDONG,
+    NON_GUANGDONG
 }
 
 enum class TimePreset {
@@ -14,6 +21,7 @@ enum class TimePreset {
     CUSTOM
 }
 
+@Immutable
 data class TimeFilterState(
     val preset: TimePreset = TimePreset.ALL,
     val customStartMs: Long? = null,
@@ -23,6 +31,7 @@ data class TimeFilterState(
         get() = preset != TimePreset.ALL
 }
 
+@Immutable
 data class OrderItem(
     val id: String,
     val orderNo: String,
@@ -40,6 +49,7 @@ data class OrderItem(
     val listLogisticsRawNote: String = ""
 )
 
+@Immutable
 data class ScanProgress(
     val currentPage: Int = 0,
     val totalPages: Int = 0,
@@ -48,6 +58,7 @@ data class ScanProgress(
     val statusText: String = ""
 )
 
+@Immutable
 sealed interface LogisticsState {
     data object Idle : LogisticsState
     data class Loading(val order: OrderItem) : LogisticsState

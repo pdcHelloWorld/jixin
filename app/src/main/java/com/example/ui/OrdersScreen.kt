@@ -3,6 +3,18 @@ package com.example.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -27,13 +39,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material.icons.rounded.Inbox
-import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -47,33 +60,62 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.InteractiveWebLoginDialog
 import com.example.data.SilentWebViewAutoLogin
+import com.example.data.UnifiedSilentChinaPostEngine
 import com.example.model.AuthStatus
+import com.example.model.OrderDetailUiState
 import com.example.model.OrderItem
 import com.example.model.OrderTab
+import com.example.model.ProvinceScope
+import com.example.model.TimeFilterState
 import com.example.ui.components.AccountSettingsSheet
+import com.example.ui.components.CollapsibleOrdersHeader
 import com.example.ui.components.CustomTimeRangeSheet
+import com.example.ui.components.FloatingLiquidOrderTabBar
 import com.example.ui.components.LogisticsBottomSheet
 import com.example.ui.components.OrderCard
 import com.example.ui.components.OrderCardSkeleton
-import com.example.ui.components.OrdersHeroHeader
-import com.example.ui.components.TimeFilterBar
+import com.example.ui.components.WaybillTrackingDialog
+import com.example.ui.components.liquidGlassBackdrop
+import com.example.ui.components.rememberLiquidGlassBackdrop
+import com.example.ui.theme.AppIcons
 import com.example.ui.theme.LocalYouxinColors
 import com.example.viewmodel.OrderViewModel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -82,28 +124,232 @@ fun OrdersScreen(
     viewModel: OrderViewModel
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val batchUiState by viewModel.batchUiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val density = LocalDensity.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+    val searchFocusRequester = remember { FocusRequester() }
+    var showBatchTrackingScreen by remember { mutableStateOf(false) }
+    var activeManualTrackingQuery by remember { mutableStateOf<String?>(null) }
 
-    fun copyToClipboard(text: String) {
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        clipboard?.setPrimaryClip(ClipData.newPlainText("tracking_number", text))
-        scope.launch {
-            snackbarHostState.showSnackbar("已复制物流号：$text")
+    // Silently refresh active tab when returning to foreground after >= 3 minutes
+    DisposableEffect(lifecycleOwner) {
+        var seenFirstResume = false
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                if (seenFirstResume) {
+                    viewModel.onAppForegrounded()
+                } else {
+                    seenFirstResume = true
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        snackbarHost = {
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier.navigationBarsPadding()
+    // Continuous 0f (expanded) .. 1f (collapsed) header progress driven 1:1 by finger scroll
+    var collapseFraction by remember { mutableFloatStateOf(0f) }
+    var snapJob by remember { mutableStateOf<Job?>(null) }
+    val maxCollapsePx = with(density) { 196.dp.toPx() }
+    val contentTransition = remember { Animatable(1f) }
+    var lastAnimatedProvince by remember { mutableStateOf(uiState.selectedProvinceScope) }
+    val ordersPageBackdrop = rememberLiquidGlassBackdrop()
+
+    val orderTabs = OrderTab.entries
+    val pagerState = rememberPagerState(
+        initialPage = orderTabs.indexOf(uiState.selectedTab).coerceAtLeast(0),
+        pageCount = { orderTabs.size }
+    )
+    val latestSelectedTab by rememberUpdatedState(uiState.selectedTab)
+
+    val pendingListState = rememberLazyListState()
+    val shippedListState = rememberLazyListState()
+    val pendingGridState = rememberLazyGridState()
+    val shippedGridState = rememberLazyGridState()
+
+    fun animateCollapseTo(target: Float, onFinished: (() -> Unit)? = null) {
+        snapJob?.cancel()
+        val start = collapseFraction
+        if (kotlin.math.abs(start - target) < 0.005f) {
+            collapseFraction = target
+            onFinished?.invoke()
+            return
+        }
+        snapJob = scope.launch {
+            animate(
+                initialValue = start,
+                targetValue = target,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            ) { value, _ ->
+                collapseFraction = value.coerceIn(0f, 1f)
+            }
+            onFinished?.invoke()
+        }
+    }
+
+    // Two-way sync between top tab switcher and HorizontalPager (non-intrusive during active drags)
+    LaunchedEffect(uiState.selectedTab) {
+        val targetPage = orderTabs.indexOf(uiState.selectedTab).coerceAtLeast(0)
+        if (!pagerState.isScrollInProgress && pagerState.currentPage != targetPage) {
+            pagerState.animateScrollToPage(
+                page = targetPage,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMedium
+                )
             )
         }
-    ) { innerPadding ->
+    }
+
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage }
+            .distinctUntilChanged()
+            .collect { settled ->
+                val targetTab = orderTabs.getOrNull(settled) ?: return@collect
+                if (targetTab != latestSelectedTab) {
+                    viewModel.selectTab(targetTab)
+                }
+            }
+    }
+
+    // Automatically restore header if the active filtered list becomes empty
+    LaunchedEffect(uiState.filteredOrders.isEmpty(), uiState.selectedTab) {
+        val activeList = if (uiState.selectedTab == OrderTab.PENDING_SHIPMENT) pendingListState else shippedListState
+        val activeGrid = if (uiState.selectedTab == OrderTab.PENDING_SHIPMENT) pendingGridState else shippedGridState
+        if ((uiState.filteredOrders.isEmpty() || (!activeList.canScrollForward && !activeGrid.canScrollForward && activeList.firstVisibleItemIndex == 0 && activeGrid.firstVisibleItemIndex == 0)) && collapseFraction > 0f) {
+            animateCollapseTo(0f)
+        }
+    }
+
+    // Scroll back to top cleanly when switching province scope
+    LaunchedEffect(uiState.selectedProvinceScope) {
+        pendingListState.scrollToItem(0)
+        shippedListState.scrollToItem(0)
+        pendingGridState.scrollToItem(0)
+        shippedGridState.scrollToItem(0)
+    }
+
+    // Subtle crisp entrance transition when switching between 广东省 and 非广东省
+    LaunchedEffect(uiState.selectedProvinceScope) {
+        if (lastAnimatedProvince != uiState.selectedProvinceScope) {
+            lastAnimatedProvince = uiState.selectedProvinceScope
+            contentTransition.snapTo(0f)
+            contentTransition.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)
+            )
+        }
+    }
+
+    val nestedScrollConnection = remember(
+        maxCollapsePx,
+        pendingListState,
+        shippedListState,
+        pendingGridState,
+        shippedGridState
+    ) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                val deltaY = available.y
+                val activeList = if (latestSelectedTab == OrderTab.PENDING_SHIPMENT) pendingListState else shippedListState
+                val activeGrid = if (latestSelectedTab == OrderTab.PENDING_SHIPMENT) pendingGridState else shippedGridState
+                val canCollapse = activeList.canScrollForward ||
+                    activeGrid.canScrollForward ||
+                    collapseFraction > 0.01f
+                // Dragging finger upward (scrolling down through orders): collapse header smoothly first
+                if (deltaY < 0f && collapseFraction < 1f && canCollapse) {
+                    snapJob?.cancel()
+                    val currentPx = collapseFraction * maxCollapsePx
+                    val nextPx = (currentPx - deltaY).coerceIn(0f, maxCollapsePx)
+                    val consumed = currentPx - nextPx // negative value
+                    collapseFraction = (nextPx / maxCollapsePx).coerceIn(0f, 1f)
+                    return Offset(0f, consumed)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                val deltaY = available.y
+                // Dragging finger downward after reaching top of order list: expand header smoothly before pull-to-refresh
+                if (deltaY > 0f && collapseFraction > 0f) {
+                    snapJob?.cancel()
+                    val currentPx = collapseFraction * maxCollapsePx
+                    val nextPx = (currentPx - deltaY).coerceIn(0f, maxCollapsePx)
+                    val consumedBack = currentPx - nextPx // positive value
+                    collapseFraction = (nextPx / maxCollapsePx).coerceIn(0f, 1f)
+                    return Offset(0f, consumedBack)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                if (collapseFraction in 0.02f..0.98f) {
+                    val target = if (collapseFraction >= 0.42f) 1f else 0f
+                    animateCollapseTo(target)
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+
+    fun copyToClipboard(text: String) {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        clipboard?.setPrimaryClip(
+            ClipData.newPlainText(context.getString(R.string.label_clipboard_logistics), text)
+        )
+        Toast.makeText(
+            context,
+            context.getString(R.string.toast_logistics_copied),
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    fun copyDetailText(label: String, text: String) {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        clipboard?.setPrimaryClip(ClipData.newPlainText(label, text))
+        Toast.makeText(
+            context,
+            "已复制$label",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    var lastVisibleDetailState by remember { mutableStateOf<OrderDetailUiState>(OrderDetailUiState.Closed) }
+    if (uiState.orderDetailState !is OrderDetailUiState.Closed) {
+        lastVisibleDetailState = uiState.orderDetailState
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Layer 1: Fixed-size live backdrop container (never resizes or shifts when header collapses/expands)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .liquidGlassBackdrop(ordersPageBackdrop)
+        ) {
+            Scaffold(
+                containerColor = MaterialTheme.colorScheme.background,
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                snackbarHost = {
+                    SnackbarHost(
+                        hostState = snackbarHostState,
+                        modifier = Modifier
+                            .navigationBarsPadding()
+                            .padding(bottom = 86.dp)
+                    )
+                }
+            ) { innerPadding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -113,25 +359,42 @@ fun OrdersScreen(
                 modifier = Modifier.fillMaxSize(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                OrdersHeroHeader(
+                CollapsibleOrdersHeader(
+                    collapseFraction = collapseFraction,
                     selectedTab = uiState.selectedTab,
-                    tabCounts = uiState.tabCounts,
+                    selectedProvinceScope = uiState.selectedProvinceScope,
+                    provinceCounts = uiState.provinceCountsForCurrentTab,
                     filteredCount = uiState.filteredOrders.size,
                     totalAmount = uiState.totalFilteredAmount,
+                    averageOrderPrice = uiState.averageOrderPrice,
                     authStatus = uiState.authStatus,
                     isLoadingOrRefreshing = uiState.isLoading || uiState.isRefreshing,
                     scanProgress = uiState.scanProgress,
                     lastSyncMs = uiState.lastSyncMs,
-                    onSelectTab = viewModel::selectTab,
+                    searchQuery = uiState.searchQuery,
+                    isSearchingLogistics = uiState.isSearchingLogistics,
+                    logisticsSearchStatus = uiState.logisticsSearchStatus,
+                    filterState = uiState.activeTimeFilter,
+                    searchFocusRequester = searchFocusRequester,
+                    onSelectProvinceScope = viewModel::selectProvinceScope,
+                    onSearchQueryChange = viewModel::updateSearchQuery,
+                    onClearSearch = viewModel::clearSearchQuery,
+                    onCompactSearchClick = {
+                        animateCollapseTo(0f) {
+                            scope.launch {
+                                delay(60L)
+                                runCatching { searchFocusRequester.requestFocus() }
+                            }
+                        }
+                    },
+                    onSelectPreset = viewModel::selectTimePreset,
+                    onResetTimeFilter = viewModel::resetTimeFilter,
+                    onBatchTrackingClick = {
+                        viewModel.prepareBatchTrackingScreen()
+                        showBatchTrackingScreen = true
+                    },
                     onRefreshClick = viewModel::refreshCurrentTab,
                     onAccountClick = viewModel::openAccountSheet
-                )
-
-                TimeFilterBar(
-                    selectedTab = uiState.selectedTab,
-                    filterState = uiState.activeTimeFilter,
-                    onSelectPreset = viewModel::selectTimePreset,
-                    onResetTimeFilter = viewModel::resetTimeFilter
                 )
 
                 // Adaptive Content Body
@@ -142,105 +405,174 @@ fun OrdersScreen(
                 ) {
                     val isWideScreen = maxWidth >= 600.dp
                     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-                    val listBottomPadding = navBarBottom + 24.dp
+                    val listBottomPadding = navBarBottom + 104.dp
 
                     PullToRefreshBox(
                         isRefreshing = uiState.isRefreshing,
                         onRefresh = viewModel::refreshCurrentTab,
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        when {
-                            uiState.isLoading && uiState.filteredOrders.isEmpty() -> {
-                                LazyColumn(
-                                    contentPadding = PaddingValues(
-                                        start = 16.dp,
-                                        end = 16.dp,
-                                        top = 2.dp,
-                                        bottom = listBottomPadding
-                                    ),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .widthIn(max = 720.dp)
-                                        .align(Alignment.TopCenter)
-                                ) {
-                                    items(5) {
-                                        OrderCardSkeleton()
-                                    }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .nestedScroll(nestedScrollConnection)
+                                .graphicsLayer {
+                                    val t = contentTransition.value
+                                    alpha = 0.25f + 0.75f * t
+                                    translationY = (1f - t) * 14.dp.toPx()
                                 }
-                            }
-
-                            uiState.errorMessage != null && uiState.filteredOrders.isEmpty() -> {
-                                ErrorStateCard(
-                                    message = uiState.errorMessage.orEmpty(),
-                                    showWebLoginButton = uiState.authStatus == AuthStatus.NEEDS_MANUAL_LOGIN,
-                                    onRetry = viewModel::retryAfterError,
-                                    onOpenWebLogin = viewModel::openInteractiveWebLogin,
-                                    modifier = Modifier
-                                        .align(Alignment.TopCenter)
-                                        .padding(horizontal = 20.dp, vertical = 28.dp)
-                                )
-                            }
-
-                            uiState.filteredOrders.isEmpty() -> {
-                                EmptyStateCard(
-                                    tab = uiState.selectedTab,
-                                    isTimeFiltered = uiState.activeTimeFilter.isActive,
-                                    onResetTimeFilter = viewModel::resetTimeFilter,
-                                    onRefresh = viewModel::refreshCurrentTab,
-                                    modifier = Modifier
-                                        .align(Alignment.TopCenter)
-                                        .padding(horizontal = 20.dp, vertical = 28.dp)
-                                )
-                            }
-
-                            isWideScreen -> {
-                                LazyVerticalGrid(
-                                    columns = GridCells.Fixed(2),
-                                    contentPadding = PaddingValues(
-                                        start = 20.dp,
-                                        end = 20.dp,
-                                        top = 2.dp,
-                                        bottom = listBottomPadding
-                                    ),
-                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .widthIn(max = 1040.dp)
-                                        .align(Alignment.TopCenter)
-                                ) {
-                                    items(
-                                        items = uiState.filteredOrders,
-                                        key = { itemKey(it) }
-                                    ) { order ->
-                                        OrderCard(
-                                            order = order,
-                                            onViewLogisticsClick = viewModel::viewLogistics
+                        ) {
+                            HorizontalPager(
+                                state = pagerState,
+                                pageSpacing = 12.dp,
+                                beyondViewportPageCount = 1,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("orders_tab_pager")
+                            ) { pageIndex ->
+                                val pageTab = orderTabs[pageIndex]
+                                val pageFilter = uiState.timeFiltersByTab[pageTab] ?: TimeFilterState()
+                                val pageRaw = uiState.rawOrdersByTab[pageTab]
+                                val pageOrders = if (pageTab == uiState.selectedTab) {
+                                    uiState.filteredOrders
+                                } else {
+                                    remember(
+                                        pageRaw,
+                                        uiState.selectedProvinceScope,
+                                        pageFilter,
+                                        uiState.searchQuery,
+                                        uiState.resolvedLogisticsByOrderId
+                                    ) {
+                                        OrderViewModel.filterOrders(
+                                            orders = pageRaw.orEmpty(),
+                                            provinceScope = uiState.selectedProvinceScope,
+                                            timeFilter = pageFilter,
+                                            searchQuery = uiState.searchQuery,
+                                            resolvedLogistics = uiState.resolvedLogisticsByOrderId
                                         )
                                     }
                                 }
-                            }
+                                val pageIsLoading = (pageTab == uiState.selectedTab && uiState.isLoading) ||
+                                    (pageRaw == null && uiState.errorMessage == null)
+                                val pageError = if (pageTab == uiState.selectedTab) uiState.errorMessage else null
+                                val pageListState = if (pageTab == OrderTab.PENDING_SHIPMENT) {
+                                    pendingListState
+                                } else {
+                                    shippedListState
+                                }
+                                val pageGridState = if (pageTab == OrderTab.PENDING_SHIPMENT) {
+                                    pendingGridState
+                                } else {
+                                    shippedGridState
+                                }
 
-                            else -> {
-                                LazyColumn(
-                                    contentPadding = PaddingValues(
-                                        start = 16.dp,
-                                        end = 16.dp,
-                                        top = 2.dp,
-                                        bottom = listBottomPadding
-                                    ),
-                                    verticalArrangement = Arrangement.spacedBy(11.dp),
-                                    modifier = Modifier.fillMaxSize()
-                                ) {
-                                    items(
-                                        items = uiState.filteredOrders,
-                                        key = { itemKey(it) }
-                                    ) { order ->
-                                        OrderCard(
-                                            order = order,
-                                            onViewLogisticsClick = viewModel::viewLogistics
-                                        )
+                                Box(modifier = Modifier.fillMaxSize()) {
+                                    when {
+                                        pageIsLoading && pageOrders.isEmpty() -> {
+                                            LazyColumn(
+                                                contentPadding = PaddingValues(
+                                                    start = 16.dp,
+                                                    end = 16.dp,
+                                                    top = 6.dp,
+                                                    bottom = listBottomPadding
+                                                ),
+                                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .widthIn(max = 720.dp)
+                                                    .align(Alignment.TopCenter)
+                                            ) {
+                                                items(5) {
+                                                    OrderCardSkeleton()
+                                                }
+                                            }
+                                        }
+
+                                        pageError != null && pageOrders.isEmpty() -> {
+                                            ErrorStateCard(
+                                                message = pageError,
+                                                showWebLoginButton = uiState.authStatus == AuthStatus.NEEDS_MANUAL_LOGIN,
+                                                onRetry = viewModel::retryAfterError,
+                                                onOpenWebLogin = viewModel::openInteractiveWebLogin,
+                                                modifier = Modifier
+                                                    .align(Alignment.TopCenter)
+                                                    .padding(horizontal = 20.dp, vertical = 28.dp)
+                                            )
+                                        }
+
+                                        pageOrders.isEmpty() -> {
+                                            EmptyStateCard(
+                                                tab = pageTab,
+                                                provinceScope = uiState.selectedProvinceScope,
+                                                searchQuery = uiState.searchQuery,
+                                                isSearchingLogistics = pageTab == uiState.selectedTab && uiState.isSearchingLogistics,
+                                                logisticsSearchStatus = uiState.logisticsSearchStatus,
+                                                isTimeFiltered = pageFilter.isActive,
+                                                onClearSearch = viewModel::clearSearchQuery,
+                                                onResetTimeFilter = viewModel::resetTimeFilter,
+                                                onRefresh = viewModel::refreshCurrentTab,
+                                                modifier = Modifier
+                                                    .align(Alignment.TopCenter)
+                                                    .padding(horizontal = 20.dp, vertical = 28.dp)
+                                            )
+                                        }
+
+                                        isWideScreen -> {
+                                            LazyVerticalGrid(
+                                                state = pageGridState,
+                                                columns = GridCells.Fixed(2),
+                                                contentPadding = PaddingValues(
+                                                    start = 20.dp,
+                                                    end = 20.dp,
+                                                    top = 6.dp,
+                                                    bottom = listBottomPadding
+                                                ),
+                                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .widthIn(max = 1040.dp)
+                                                    .align(Alignment.TopCenter)
+                                            ) {
+                                                items(
+                                                    items = pageOrders,
+                                                    key = { itemKey(it) },
+                                                    contentType = { "order_card" }
+                                                ) { order ->
+                                                    OrderCard(
+                                                        order = order,
+                                                        onViewDetailClick = viewModel::openOrderDetail,
+                                                        onViewLogisticsClick = viewModel::viewLogistics
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        else -> {
+                                            LazyColumn(
+                                                state = pageListState,
+                                                contentPadding = PaddingValues(
+                                                    start = 16.dp,
+                                                    end = 16.dp,
+                                                    top = 6.dp,
+                                                    bottom = listBottomPadding
+                                                ),
+                                                verticalArrangement = Arrangement.spacedBy(11.dp),
+                                                modifier = Modifier.fillMaxSize()
+                                            ) {
+                                                items(
+                                                    items = pageOrders,
+                                                    key = { itemKey(it) },
+                                                    contentType = { "order_card" }
+                                                ) { order ->
+                                                    OrderCard(
+                                                        order = order,
+                                                        onViewDetailClick = viewModel::openOrderDetail,
+                                                        onViewLogisticsClick = viewModel::viewLogistics
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -248,17 +580,116 @@ fun OrdersScreen(
                     }
                 }
             }
-
-            // Silent offscreen WebView fallback for automatic portal login
-            if (uiState.runSilentWebAuth) {
-                SilentWebViewAutoLogin(
-                    account = uiState.account,
-                    password = uiState.password,
-                    onTokenCaptured = viewModel::onWebViewTokenCaptured,
-                    onRendererCrash = viewModel::onSilentWebViewCrash
-                )
+        }
             }
         }
+
+        // Silent offscreen WebView fallback for automatic portal login (kept outside backdrop layer)
+        if (uiState.runSilentWebAuth) {
+            SilentWebViewAutoLogin(
+                account = uiState.account,
+                password = uiState.password,
+                onTokenCaptured = viewModel::onWebViewTokenCaptured,
+                onRendererCrash = viewModel::onSilentWebViewCrash
+            )
+        }
+
+        // Unified, single-instance warm China Post engine shared by Home Sheet and Batch Tracking
+        UnifiedSilentChinaPostEngine(
+            activeTrackingNumber = uiState.activeSilentEngineRequest?.trackingNumber,
+            requestNonce = uiState.activeSilentEngineRequest?.nonce ?: 0,
+            forceFullReload = uiState.activeSilentEngineRequest?.forceFullReload ?: false,
+            onProgress = viewModel::onSilentEngineProgress,
+            onOutcome = viewModel::onSilentEngineOutcome
+        )
+
+        // Layer 2: Floating Liquid Glass Bottom Tab Bar hovering directly over scrolling order cards
+        FloatingLiquidOrderTabBar(
+            backdrop = ordersPageBackdrop,
+            tabPositionProvider = {
+                (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+                    .coerceIn(0f, (orderTabs.size - 1).toFloat())
+            },
+            tabCounts = uiState.tabCounts,
+            onSelectTab = { tab ->
+                viewModel.selectTab(tab)
+                val targetPage = orderTabs.indexOf(tab).coerceAtLeast(0)
+                if (pagerState.currentPage != targetPage || pagerState.currentPageOffsetFraction != 0f) {
+                    scope.launch {
+                        pagerState.animateScrollToPage(
+                            page = targetPage,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMedium
+                            )
+                        )
+                    }
+                }
+            },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .widthIn(max = 420.dp)
+        )
+
+    // Secondary Screen: Batch Logistics Tracking ("批量查物流")
+    AnimatedVisibility(
+        visible = showBatchTrackingScreen,
+        enter = slideInHorizontally(
+            initialOffsetX = { fullWidth -> fullWidth / 3 },
+            animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)
+        ) + fadeIn(animationSpec = tween(durationMillis = 200)),
+        exit = slideOutHorizontally(
+            targetOffsetX = { fullWidth -> fullWidth / 3 },
+            animationSpec = tween(durationMillis = 210, easing = FastOutSlowInEasing)
+        ) + fadeOut(animationSpec = tween(durationMillis = 180))
+    ) {
+        BatchTrackingScreen(
+            state = batchUiState,
+            onBack = { showBatchTrackingScreen = false },
+            onSelectTimePreset = viewModel::selectBatchTimePreset,
+            onApplyCustomTimeRange = viewModel::applyBatchCustomTimeRange,
+            onDismissCustomTimeSheet = viewModel::dismissBatchCustomTimeSheet,
+            onReloadCurrentRange = viewModel::reloadBatchCurrentRange,
+            onSelectTab = viewModel::selectBatchTab,
+            onStartOrResumeBatch = viewModel::startOrResumeBatchQuery,
+            onPauseBatch = viewModel::pauseBatchQuery,
+            onRetryAll = viewModel::retryAllBatchQuery,
+            onRetryFailedAndNoTrace = viewModel::retryFailedAndNoTraceBatch,
+            onQuerySingleItem = viewModel::querySingleBatchItem,
+            onCopyTracking = ::copyToClipboard,
+            onOpenManualPage = { trackingNo ->
+                activeManualTrackingQuery = trackingNo
+            }
+        )
+    }
+
+    // Secondary Screen: Full Order Detail ("订单详情")
+    AnimatedVisibility(
+        visible = uiState.orderDetailState !is OrderDetailUiState.Closed,
+        enter = slideInHorizontally(
+            initialOffsetX = { fullWidth -> fullWidth / 3 },
+            animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)
+        ) + fadeIn(animationSpec = tween(durationMillis = 200)),
+        exit = slideOutHorizontally(
+            targetOffsetX = { fullWidth -> fullWidth / 3 },
+            animationSpec = tween(durationMillis = 210, easing = FastOutSlowInEasing)
+        ) + fadeOut(animationSpec = tween(durationMillis = 180))
+    ) {
+        val displayState = if (uiState.orderDetailState !is OrderDetailUiState.Closed) {
+            uiState.orderDetailState
+        } else {
+            lastVisibleDetailState
+        }
+        OrderDetailScreen(
+            state = displayState,
+            provinceScope = uiState.selectedProvinceScope,
+            onBack = viewModel::dismissOrderDetail,
+            onRefresh = viewModel::refreshOrderDetail,
+            onCopyText = ::copyDetailText
+        )
+    }
     }
 
     // Interactive WebView Login Modal (if manual captcha/verification needed)
@@ -275,10 +706,28 @@ fun OrdersScreen(
     // Logistics Modal Sheet
     LogisticsBottomSheet(
         state = uiState.logisticsState,
+        inlineTrackingState = uiState.inlineTrackingState,
         onCopyTracking = ::copyToClipboard,
+        onSilentQueryTracking = { trackingNo, forceRefresh ->
+            viewModel.startSingleSilentTracking(trackingNo, forceRefresh)
+        },
+        onOpenTrackingPage = { trackingNo ->
+            viewModel.cancelSingleSilentTracking()
+            activeManualTrackingQuery = trackingNo
+        },
         onRetry = viewModel::viewLogistics,
-        onDismiss = viewModel::dismissLogisticsSheet
+        onDismiss = {
+            viewModel.dismissLogisticsSheet()
+        }
     )
+
+    // China Post 11185 Manual Page ("跳转查询界面": auto-fills waybill only, no phone tail)
+    activeManualTrackingQuery?.let { trackingNo ->
+        WaybillTrackingDialog(
+            trackingNumber = trackingNo,
+            onDismiss = { activeManualTrackingQuery = null }
+        )
+    }
 
     // Custom Time Range Modal Sheet
     if (uiState.showCustomTimeSheet) {
@@ -310,14 +759,21 @@ private fun itemKey(order: OrderItem): String {
 @Composable
 private fun EmptyStateCard(
     tab: OrderTab,
+    provinceScope: ProvinceScope,
+    searchQuery: String,
+    isSearchingLogistics: Boolean,
+    logisticsSearchStatus: String,
     isTimeFiltered: Boolean,
+    onClearSearch: () -> Unit,
     onResetTimeFilter: () -> Unit,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val extColors = LocalYouxinColors.current
+    val hasSearch = searchQuery.isNotBlank()
+
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, extColors.cardBorder),
         modifier = modifier
@@ -336,7 +792,7 @@ private fun EmptyStateCard(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Inbox,
+                    imageVector = if (hasSearch) AppIcons.SearchOff else AppIcons.Inbox,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(28.dp)
@@ -344,10 +800,17 @@ private fun EmptyStateCard(
             }
             Spacer(modifier = Modifier.height(14.dp))
             Text(
-                text = if (tab == OrderTab.PENDING_SHIPMENT) {
-                    stringResource(R.string.empty_pending_title)
-                } else {
-                    stringResource(R.string.empty_shipped_title)
+                text = when {
+                    hasSearch && isSearchingLogistics -> logisticsSearchStatus.ifBlank { "正在检索物流号…" }
+                    hasSearch -> stringResource(R.string.empty_search_title)
+                    tab == OrderTab.PENDING_SHIPMENT && provinceScope == ProvinceScope.GUANGDONG ->
+                        stringResource(R.string.empty_pending_title)
+                    tab == OrderTab.PENDING_SHIPMENT ->
+                        stringResource(R.string.empty_pending_non_gd_title)
+                    provinceScope == ProvinceScope.GUANGDONG ->
+                        stringResource(R.string.empty_shipped_title)
+                    else ->
+                        stringResource(R.string.empty_shipped_non_gd_title)
                 },
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface,
@@ -355,10 +818,11 @@ private fun EmptyStateCard(
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = if (isTimeFiltered) {
-                    stringResource(R.string.empty_time_filtered_hint)
-                } else {
-                    stringResource(R.string.empty_default_hint)
+                text = when {
+                    hasSearch && isSearchingLogistics -> "正在核对订单详情中的物流单号，请稍候…"
+                    hasSearch -> stringResource(R.string.empty_search_hint)
+                    isTimeFiltered -> stringResource(R.string.empty_time_filtered_hint)
+                    else -> stringResource(R.string.empty_default_hint)
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -366,10 +830,18 @@ private fun EmptyStateCard(
             )
             Spacer(modifier = Modifier.height(18.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (isTimeFiltered) {
+                if (hasSearch) {
+                    OutlinedButton(
+                        onClick = onClearSearch,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.testTag("empty_clear_search_button")
+                    ) {
+                        Text(text = stringResource(R.string.action_clear_search))
+                    }
+                } else if (isTimeFiltered) {
                     OutlinedButton(
                         onClick = onResetTimeFilter,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.testTag("empty_reset_time_button")
                     ) {
                         Text(text = stringResource(R.string.action_reset_time))
@@ -377,7 +849,7 @@ private fun EmptyStateCard(
                 }
                 Button(
                     onClick = onRefresh,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.testTag("empty_refresh_button")
                 ) {
                     Icon(
@@ -403,9 +875,10 @@ private fun ErrorStateCard(
 ) {
     val extColors = LocalYouxinColors.current
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, extColors.cardBorder),
+        shadowElevation = 1.dp,
         modifier = modifier
             .fillMaxWidth()
             .widthIn(max = 420.dp)
@@ -422,7 +895,7 @@ private fun ErrorStateCard(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.CloudOff,
+                    imageVector = AppIcons.CloudOff,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.error,
                     modifier = Modifier.size(28.dp)
@@ -445,7 +918,7 @@ private fun ErrorStateCard(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(
                     onClick = onRetry,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.testTag("error_retry_button")
                 ) {
                     Icon(
@@ -459,11 +932,11 @@ private fun ErrorStateCard(
                 if (showWebLoginButton) {
                     OutlinedButton(
                         onClick = onOpenWebLogin,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.testTag("error_web_login_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Language,
+                            imageVector = AppIcons.Language,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp)
                         )

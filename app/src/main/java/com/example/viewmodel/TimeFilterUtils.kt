@@ -72,16 +72,31 @@ object TimeFilterUtils {
         return floorToHourMs(ms) + HOUR_MS - 1L
     }
 
+    private val shortDateHourFormatter = ThreadLocal.withInitial {
+        SimpleDateFormat("MM-dd HH:00", Locale.CHINA)
+    }
+    private val fullDateHourFormatter = ThreadLocal.withInitial {
+        SimpleDateFormat("yyyy-MM-dd HH:00", Locale.CHINA)
+    }
+    private val hourMinuteFormatter = ThreadLocal.withInitial {
+        SimpleDateFormat("HH:mm", Locale.CHINA)
+    }
+    private val clockTimeFormatter = ThreadLocal.withInitial {
+        SimpleDateFormat("HH:mm:ss", Locale.CHINA)
+    }
+
     fun formatShortDateTimeHour(ms: Long?): String {
         if (ms == null) return "不限"
-        val fmt = SimpleDateFormat("MM-dd HH:00", Locale.CHINA)
-        return fmt.format(Date(ms))
+        return shortDateHourFormatter.get()!!.format(Date(ms))
     }
 
     fun formatFullDateHour(ms: Long?): String {
         if (ms == null) return "未设置"
-        val fmt = SimpleDateFormat("yyyy-MM-dd HH:00", Locale.CHINA)
-        return fmt.format(Date(ms))
+        return fullDateHourFormatter.get()!!.format(Date(ms))
+    }
+
+    fun formatClockTime(ms: Long): String {
+        return clockTimeFormatter.get()!!.format(Date(ms))
     }
 
     fun formatSyncTime(ms: Long?): String {
@@ -91,10 +106,7 @@ object TimeFilterUtils {
             diffSec < 15L -> "刚刚同步"
             diffSec < 60L -> "${diffSec}秒前同步"
             diffSec < 3600L -> "${diffSec / 60}分钟前同步"
-            else -> {
-                val fmt = SimpleDateFormat("HH:mm", Locale.CHINA)
-                "${fmt.format(Date(ms))} 同步"
-            }
+            else -> "${hourMinuteFormatter.get()!!.format(Date(ms))} 同步"
         }
     }
 

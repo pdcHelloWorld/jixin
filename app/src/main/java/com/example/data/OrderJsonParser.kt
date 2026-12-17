@@ -1,6 +1,7 @@
 package com.example.data
 
 import com.example.model.OrderItem
+import com.example.model.ProvinceScope
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Calendar
@@ -32,6 +33,19 @@ object OrderJsonParser {
 
     fun normalizeText(value: String?): String {
         return value.orEmpty().replace(Regex("""\s+"""), "").trim()
+    }
+
+    fun isGuangdongProvince(province: String): Boolean {
+        val normalized = normalizeText(province)
+        return normalized == TARGET_PROVINCE || normalized == "广东"
+    }
+
+    fun matchesProvinceScope(province: String, scope: ProvinceScope): Boolean {
+        val isGd = isGuangdongProvince(province)
+        return when (scope) {
+            ProvinceScope.GUANGDONG -> isGd
+            ProvinceScope.NON_GUANGDONG -> !isGd
+        }
     }
 
     fun parseDateTimeMs(value: String?): Long? {

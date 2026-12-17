@@ -1,0 +1,660 @@
+package com.example.viewmodel
+
+import com.example.data.AuthExpiredException
+import com.example.data.ChinaPostTraceParser
+import com.example.data.OrderRepository
+import com.example.model.BatchItemStatus
+import com.example.model.BatchQueryOutcome
+import com.example.model.BatchTimePreset
+import com.example.model.BatchTimeRange
+import com.example.model.BatchTrackingItem
+import com.example.model.BatchTrackingTab
+import com.example.model.OrderItem
+import com.example.model.ProvinceScope
+import com.example.model.TrackingResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
+
+enum class SilentQuerySource {
+    SINGLE_SHEET,
+    BATCH_QUEUE
+}
+
+data class ActiveSilentEngineRequest(
+    val nonce: Int,
+    val trackingNumber: String,
+    val forceFullReload: Boolean,
+    val source: SilentQuerySource
+)
+
+/**
+ * Shared in-memory 5-minute trajectory cache connecting Home single-order lookups and
+ * Batch Logistics Tracking so previously queried tracking numbers resolve instantaneously.
+ */
+class TrackingTraceCache(
+    private val ttlMs: Long = 5L * 60L * 1000L
+) {
+    private val store = ConcurrentHashMap<String, TrackingResult>()
+
+    fun getFresh(trackingNumber: String): TrackingResult? {
+        val key = trackingNumber.trim()
+        if (key.isBlank()) return null
+        val cached = store[key] ?: return null
+        if (System.currentTimeMillis() - cached.fetchedAtMs > ttlMs) {
+            store.remove(key)
+            return null
+        }
+        return cached
+    }
+
+    fun put(result: TrackingResult) {
+        val key = result.trackingNumber.trim()
+        if (key.isNotBlank() && result.traces.isNotEmpty()) {
+            store[key] = result
+        }
+    }
+
+    fun clear() {
+        store.clear()
+    }
+}
+
+data class BatchTrackingUiState(
+    val activeProvinceScope: ProvinceScope = ProvinceScope.GUANGDONG,
+    val selectedRange: BatchTimeRange? = null,
+    val showCustomTimeSheet: Boolean = false,
+    val isPreparingOrders: Boolean = false,
+    val prepStatusText: String = "",
+    val prepError: String? = null,
+    val totalShippedInRange: Int = 0,
+    val filteredOutWithoutNumberCount: Int = 0,
+    val items: List<BatchTrackingItem> = emptyList(),
+    val selectedTab: BatchTrackingTab = BatchTrackingTab.NO_TRACE,
+    val isBatchRunning: Boolean = false,
+    val activeQueryItemId: String? = null,
+    val activeQueryTrackingNumber: String? = null,
+    val activeQueryNonce: Int = 0,
+    val activeLiveStepText: String = "",
+    val queueItemIds: List<String> = emptyList()
+) {
+    val hasTraceItems: List<BatchTrackingItem>
+        get() = items.filter { it.tab == BatchTrackingTab.HAS_TRACE }
+
+    val noTraceItems: List<BatchTrackingItem>
+        get() = items.filter { it.tab == BatchTrackingTab.NO_TRACE }
+
+    val abnormalItems: List<BatchTrackingItem>
+        get() = items.filter { it.tab == BatchTrackingTab.ABNORMAL }
+
+    val completedCount: Int
+        get() = items.count {
+            it.status == BatchItemStatus.HAS_TRACE ||
+                it.status == BatchItemStatus.NO_TRACE ||
+                it.status == BatchItemStatus.ABNORMAL
+        }
+
+    val pendingCount: Int
+        get() = items.count {
+            it.status == BatchItemStatus.PENDING || it.status == BatchItemStatus.QUERYING
+        }
+
+    val retryableCount: Int
+        get() = items.count {
+            it.status == BatchItemStatus.NO_TRACE || it.status == BatchItemStatus.ABNORMAL
+        }
+
+    fun itemsForTab(tab: BatchTrackingTab): List<BatchTrackingItem> = when (tab) {
+        BatchTrackingTab.HAS_TRACE -> hasTraceItems
+        BatchTrackingTab.NO_TRACE -> noTraceItems
+        BatchTrackingTab.ABNORMAL -> abnormalItems
+    }
+
+    fun countForTab(tab: BatchTrackingTab): Int = when (tab) {
+        BatchTrackingTab.HAS_TRACE -> hasTraceItems.size
+        BatchTrackingTab.NO_TRACE -> noTraceItems.size
+        BatchTrackingTab.ABNORMAL -> abnormalItems.size
+    }
+}
+
+class BatchTrackingCoordinator(
+    private val repository: OrderRepository,
+    private val sharedTraceCache: TrackingTraceCache,
+    private val scope: CoroutineScope,
+    private val allocateEngineNonce: () -> Int,
+    private val onDispatchEngineRequest: (ActiveSilentEngineRequest?) -> Unit,
+    private val onLogisticsDiscovered: (Map<String, List<String>>) -> Unit,
+    private val onAuthExpired: () -> Unit
+) {
+    private val _uiState = MutableStateFlow(BatchTrackingUiState())
+    val uiState: StateFlow<BatchTrackingUiState> = _uiState.asStateFlow()
+
+    private var prepJob: Job? = null
+    private var nextAdvanceJob: Job? = null
+    private var bypassCacheForCurrentRun: Boolean = false
+    private var forceReloadNextItem: Boolean = false
+
+    fun syncProvinceScope(provinceScope: ProvinceScope) {
+        val current = _uiState.value
+        if (current.activeProvinceScope == provinceScope) return
+        pauseBatchQuery()
+        prepJob?.cancel()
+        val existingRange = current.selectedRange
+        _uiState.update {
+            it.copy(
+                activeProvinceScope = provinceScope,
+                items = emptyList(),
+                totalShippedInRange = 0,
+                filteredOutWithoutNumberCount = 0,
+                prepError = null
+            )
+        }
+        if (existingRange != null) {
+            loadOrdersForRange(existingRange, forceRefresh = false)
+        }
+    }
+
+    fun selectTab(tab: BatchTrackingTab) {
+        _uiState.update { it.copy(selectedTab = tab) }
+    }
+
+    fun openCustomTimeSheet() {
+        _uiState.update { it.copy(showCustomTimeSheet = true) }
+    }
+
+    fun dismissCustomTimeSheet() {
+        _uiState.update { it.copy(showCustomTimeSheet = false) }
+    }
+
+    fun selectTimePreset(preset: BatchTimePreset) {
+        if (preset == BatchTimePreset.CUSTOM) {
+            openCustomTimeSheet()
+            return
+        }
+        val now = System.currentTimeMillis()
+        val hourMs = 60L * 60L * 1000L
+        val (startMs, endMs) = when (preset) {
+            BatchTimePreset.TODAY -> TimeFilterUtils.startOfDayMs(now) to now
+            BatchTimePreset.LAST_6H -> (now - 6L * hourMs) to now
+            BatchTimePreset.LAST_12H -> (now - 12L * hourMs) to now
+            BatchTimePreset.LAST_24H -> (now - 24L * hourMs) to now
+            BatchTimePreset.LAST_48H -> (now - 48L * hourMs) to now
+            BatchTimePreset.LAST_3D -> (now - 72L * hourMs) to now
+            BatchTimePreset.CUSTOM -> TimeFilterUtils.startOfDayMs(now) to now
+        }
+        val range = BatchTimeRange(
+            preset = preset,
+            startMs = startMs,
+            endMs = endMs,
+            displayLabel = "${preset.label} · ${TimeFilterUtils.formatShortDateTimeHour(startMs)} 至 现在"
+        )
+        loadOrdersForRange(range, forceRefresh = false)
+    }
+
+    fun applyCustomTimeRange(startMs: Long?, endMs: Long?) {
+        _uiState.update { it.copy(showCustomTimeSheet = false) }
+        val now = System.currentTimeMillis()
+        val rawStart = startMs ?: TimeFilterUtils.startOfDayMs(now)
+        val rawEnd = endMs ?: now
+        val orderedStart = minOf(rawStart, rawEnd)
+        val orderedEnd = maxOf(rawStart, rawEnd)
+        val boundStart = TimeFilterUtils.floorToHourMs(orderedStart)
+        val boundEnd = TimeFilterUtils.ceilToHourEndMs(orderedEnd)
+        val range = BatchTimeRange(
+            preset = BatchTimePreset.CUSTOM,
+            startMs = boundStart,
+            endMs = boundEnd,
+            displayLabel = "${TimeFilterUtils.formatShortDateTimeHour(boundStart)} 至 ${TimeFilterUtils.formatShortDateTimeHour(boundEnd)}"
+        )
+        loadOrdersForRange(range, forceRefresh = false)
+    }
+
+    fun reloadCurrentRange() {
+        val currentRange = _uiState.value.selectedRange ?: return
+        loadOrdersForRange(currentRange, forceRefresh = true)
+    }
+
+    private fun loadOrdersForRange(range: BatchTimeRange, forceRefresh: Boolean) {
+        pauseBatchQuery()
+        prepJob?.cancel()
+        val provinceScope = _uiState.value.activeProvinceScope
+        val provinceLabel = if (provinceScope == ProvinceScope.GUANGDONG) "广东省" else "非广东省"
+
+        _uiState.update {
+            it.copy(
+                selectedRange = range,
+                isPreparingOrders = true,
+                prepStatusText = "正在筛选${provinceLabel}已发货订单…",
+                prepError = null,
+                items = emptyList(),
+                totalShippedInRange = 0,
+                filteredOutWithoutNumberCount = 0
+            )
+        }
+
+        prepJob = scope.launch {
+            try {
+                val shippedOrders = repository.fetchShippedOrdersInRange(
+                    startMs = range.startMs,
+                    endMs = range.endMs,
+                    activeProvinceScope = provinceScope,
+                    forceRefresh = forceRefresh,
+                    onProgress = { progressText ->
+                        _uiState.update { it.copy(prepStatusText = progressText) }
+                    }
+                )
+
+                if (shippedOrders.isNotEmpty()) {
+                    val cachedMap = repository.getCachedLogisticsSnapshot()
+                    val missingCount = shippedOrders.count {
+                        it.id.isNotBlank() &&
+                            it.listLogisticsNumbers.isEmpty() &&
+                            cachedMap[it.id] == null
+                    }
+                    if (missingCount > 0) {
+                        _uiState.update {
+                            it.copy(prepStatusText = "正在读取订单物流单号 0/$missingCount…")
+                        }
+                        repository.enrichMissingLogisticsForOrders(shippedOrders) { _, _, done, total ->
+                            _uiState.update {
+                                it.copy(prepStatusText = "正在读取订单物流单号 $done/$total…")
+                            }
+                        }
+                    }
+                }
+
+                val logisticsSnapshot = repository.getCachedLogisticsSnapshot()
+                if (logisticsSnapshot.isNotEmpty()) {
+                    onLogisticsDiscovered(logisticsSnapshot)
+                }
+
+                val builtItems = buildBatchItems(shippedOrders, logisticsSnapshot)
+                val ordersWithNumbers = builtItems.map { it.order.id.ifBlank { it.order.orderNo } }.toSet().size
+                val withoutNumberCount = (shippedOrders.size - ordersWithNumbers).coerceAtLeast(0)
+
+                _uiState.update {
+                    it.copy(
+                        isPreparingOrders = false,
+                        prepStatusText = "",
+                        prepError = null,
+                        totalShippedInRange = shippedOrders.size,
+                        filteredOutWithoutNumberCount = withoutNumberCount,
+                        items = builtItems,
+                        selectedTab = BatchTrackingTab.NO_TRACE
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: AuthExpiredException) {
+                _uiState.update {
+                    it.copy(
+                        isPreparingOrders = false,
+                        prepStatusText = "",
+                        prepError = "后台登录状态已过期，请返回首页自动重新登录后再试"
+                    )
+                }
+                onAuthExpired()
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isPreparingOrders = false,
+                        prepStatusText = "",
+                        prepError = e.message ?: "筛选已发货订单失败，请检查网络后重试"
+                    )
+                }
+            }
+        }
+    }
+
+    private fun buildBatchItems(
+        orders: List<OrderItem>,
+        resolvedLogistics: Map<String, List<String>>
+    ): List<BatchTrackingItem> {
+        val result = mutableListOf<BatchTrackingItem>()
+        for (order in orders) {
+            val rawNumbers = order.listLogisticsNumbers.ifEmpty {
+                resolvedLogistics[order.id].orEmpty()
+            }
+            val cleanedNumbers = rawNumbers
+                .map { it.trim() }
+                .filter { it.length >= 6 }
+                .distinct()
+            if (cleanedNumbers.isEmpty()) continue
+            val orderKey = order.id.ifBlank { "${order.orderNo}_${order.createTimeText}" }
+            for (trackingNo in cleanedNumbers) {
+                result.add(
+                    BatchTrackingItem(
+                        itemId = "${orderKey}_$trackingNo",
+                        order = order,
+                        trackingNumber = trackingNo,
+                        status = BatchItemStatus.PENDING,
+                        statusDetail = "等待批量查询"
+                    )
+                )
+            }
+        }
+        return result
+    }
+
+    fun startBatchQuery(retryAll: Boolean = false) {
+        val current = _uiState.value
+        if (current.isPreparingOrders || current.items.isEmpty()) return
+        nextAdvanceJob?.cancel()
+        bypassCacheForCurrentRun = retryAll
+        forceReloadNextItem = retryAll
+
+        val resetItems = if (retryAll) {
+            current.items.map {
+                it.copy(
+                    status = BatchItemStatus.PENDING,
+                    statusDetail = "等待批量查询",
+                    trackingResult = null,
+                    isPostalAnomaly = false
+                )
+            }
+        } else {
+            current.items
+        }
+
+        val targetIds = if (retryAll) {
+            resetItems.map { it.itemId }
+        } else {
+            val pending = resetItems.filter { it.status == BatchItemStatus.PENDING }.map { it.itemId }
+            if (pending.isNotEmpty()) pending else resetItems.map { it.itemId }
+        }
+
+        if (targetIds.isEmpty()) return
+
+        _uiState.update {
+            it.copy(
+                items = resetItems,
+                isBatchRunning = true,
+                queueItemIds = targetIds
+            )
+        }
+        dispatchNextInQueue()
+    }
+
+    fun retryFailedAndNoTrace() {
+        val current = _uiState.value
+        if (current.isPreparingOrders || current.items.isEmpty()) return
+        nextAdvanceJob?.cancel()
+        bypassCacheForCurrentRun = true
+        forceReloadNextItem = true
+
+        val targetIds = current.items
+            .filter {
+                it.status == BatchItemStatus.NO_TRACE ||
+                    it.status == BatchItemStatus.ABNORMAL ||
+                    it.status == BatchItemStatus.PENDING
+            }
+            .map { it.itemId }
+        if (targetIds.isEmpty()) return
+
+        val targetSet = targetIds.toSet()
+        val updatedItems = current.items.map { item ->
+            if (item.itemId in targetSet) {
+                item.copy(
+                    status = BatchItemStatus.PENDING,
+                    statusDetail = "等待重新查询"
+                )
+            } else {
+                item
+            }
+        }
+
+        _uiState.update {
+            it.copy(
+                items = updatedItems,
+                isBatchRunning = true,
+                queueItemIds = targetIds
+            )
+        }
+        dispatchNextInQueue()
+    }
+
+    fun querySingleItem(itemId: String) {
+        val current = _uiState.value
+        val target = current.items.firstOrNull { it.itemId == itemId } ?: return
+        nextAdvanceJob?.cancel()
+        bypassCacheForCurrentRun = true
+        forceReloadNextItem = target.status == BatchItemStatus.ABNORMAL
+
+        val updatedItems = current.items.map { item ->
+            when {
+                item.itemId == itemId -> item.copy(
+                    status = BatchItemStatus.PENDING,
+                    statusDetail = "准备静默查询…"
+                )
+                item.status == BatchItemStatus.QUERYING -> item.copy(
+                    status = BatchItemStatus.PENDING,
+                    statusDetail = "已暂停，等待继续查询"
+                )
+                else -> item
+            }
+        }
+
+        _uiState.update {
+            it.copy(
+                items = updatedItems,
+                isBatchRunning = true,
+                queueItemIds = listOf(target.itemId)
+            )
+        }
+        dispatchNextInQueue()
+    }
+
+    fun pauseBatchQuery() {
+        nextAdvanceJob?.cancel()
+        val wasActive = _uiState.value.activeQueryItemId != null || _uiState.value.isBatchRunning
+        _uiState.update { state ->
+            val reverted = state.items.map { item ->
+                if (item.status == BatchItemStatus.QUERYING) {
+                    item.copy(
+                        status = BatchItemStatus.PENDING,
+                        statusDetail = "已暂停，点击上方按钮可继续查询"
+                    )
+                } else {
+                    item
+                }
+            }
+            state.copy(
+                items = reverted,
+                isBatchRunning = false,
+                activeQueryItemId = null,
+                activeQueryTrackingNumber = null,
+                activeLiveStepText = "",
+                queueItemIds = emptyList()
+            )
+        }
+        if (wasActive) {
+            onDispatchEngineRequest(null)
+        }
+    }
+
+    fun onWorkerProgress(nonce: Int, message: String) {
+        _uiState.update { state ->
+            if (state.activeQueryNonce != nonce || state.activeQueryItemId == null) return@update state
+            val activeId = state.activeQueryItemId
+            state.copy(
+                activeLiveStepText = message,
+                items = state.items.map { item ->
+                    if (item.itemId == activeId && item.status == BatchItemStatus.QUERYING) {
+                        item.copy(statusDetail = message)
+                    } else {
+                        item
+                    }
+                }
+            )
+        }
+    }
+
+    fun onWorkerOutcome(nonce: Int, outcome: BatchQueryOutcome) {
+        val current = _uiState.value
+        if (current.activeQueryNonce != nonce || current.activeQueryItemId == null) return
+        applyOutcomeForItem(current.activeQueryItemId, outcome, fromCache = false)
+    }
+
+    private fun applyOutcomeForItem(
+        finishedItemId: String,
+        outcome: BatchQueryOutcome,
+        fromCache: Boolean
+    ) {
+        val current = _uiState.value
+        val nowMs = System.currentTimeMillis()
+        if (outcome is BatchQueryOutcome.HasTrace) {
+            sharedTraceCache.put(outcome.result)
+        }
+
+        val updatedItems = current.items.map { item ->
+            if (item.itemId != finishedItemId) return@map item
+            when (outcome) {
+                is BatchQueryOutcome.HasTrace -> {
+                    val anomalyReason = ChinaPostTraceParser.detectPostalAnomalyReason(outcome.result)
+                    if (anomalyReason != null) {
+                        item.copy(
+                            status = BatchItemStatus.ABNORMAL,
+                            statusDetail = anomalyReason,
+                            trackingResult = outcome.result,
+                            isPostalAnomaly = true,
+                            updatedAtMs = outcome.result.fetchedAtMs
+                        )
+                    } else {
+                        item.copy(
+                            status = BatchItemStatus.HAS_TRACE,
+                            statusDetail = outcome.result.statusLabel,
+                            trackingResult = outcome.result,
+                            isPostalAnomaly = false,
+                            updatedAtMs = outcome.result.fetchedAtMs
+                        )
+                    }
+                }
+
+                is BatchQueryOutcome.NoTrace -> item.copy(
+                    status = BatchItemStatus.NO_TRACE,
+                    statusDetail = outcome.reason,
+                    trackingResult = null,
+                    isPostalAnomaly = false,
+                    updatedAtMs = nowMs
+                )
+
+                is BatchQueryOutcome.Abnormal -> item.copy(
+                    status = BatchItemStatus.ABNORMAL,
+                    statusDetail = outcome.reason,
+                    trackingResult = null,
+                    isPostalAnomaly = false,
+                    updatedAtMs = nowMs
+                )
+            }
+        }
+
+        val remainingQueue = current.queueItemIds.filterNot { it == finishedItemId }
+        val isDone = remainingQueue.isEmpty()
+
+        val nextTab = if (isDone && current.selectedTab == BatchTrackingTab.NO_TRACE) {
+            val remainingNoTrace = updatedItems.count { it.tab == BatchTrackingTab.NO_TRACE }
+            val hasTraceNow = updatedItems.count { it.tab == BatchTrackingTab.HAS_TRACE }
+            if (remainingNoTrace == 0 && hasTraceNow > 0) BatchTrackingTab.HAS_TRACE else current.selectedTab
+        } else {
+            current.selectedTab
+        }
+
+        _uiState.update {
+            it.copy(
+                items = updatedItems,
+                queueItemIds = remainingQueue,
+                isBatchRunning = !isDone,
+                activeQueryItemId = null,
+                activeQueryTrackingNumber = null,
+                activeLiveStepText = "",
+                selectedTab = nextTab
+            )
+        }
+
+        if (isDone) {
+            onDispatchEngineRequest(null)
+        } else {
+            nextAdvanceJob?.cancel()
+            nextAdvanceJob = scope.launch {
+                // Instant advance on cache hits; brief 140ms breather between live China Post queries
+                delay(if (fromCache) 30L else 140L)
+                dispatchNextInQueue()
+            }
+        }
+    }
+
+    private fun dispatchNextInQueue() {
+        val current = _uiState.value
+        if (!current.isBatchRunning) return
+        val nextId = current.queueItemIds.firstOrNull { id ->
+            current.items.any { it.itemId == id }
+        }
+        if (nextId == null) {
+            _uiState.update {
+                it.copy(
+                    isBatchRunning = false,
+                    activeQueryItemId = null,
+                    activeQueryTrackingNumber = null,
+                    activeLiveStepText = "",
+                    queueItemIds = emptyList()
+                )
+            }
+            onDispatchEngineRequest(null)
+            return
+        }
+
+        val targetItem = current.items.first { it.itemId == nextId }
+
+        // Check shared 5-min trajectory cache first unless user explicitly requested a forced re-query
+        if (!bypassCacheForCurrentRun) {
+            val cached = sharedTraceCache.getFresh(targetItem.trackingNumber)
+            if (cached != null) {
+                applyOutcomeForItem(
+                    finishedItemId = targetItem.itemId,
+                    outcome = BatchQueryOutcome.HasTrace(cached),
+                    fromCache = true
+                )
+                return
+            }
+        }
+
+        val nextNonce = allocateEngineNonce()
+        val shouldForceReload = forceReloadNextItem
+        forceReloadNextItem = false
+
+        _uiState.update { state ->
+            state.copy(
+                activeQueryItemId = targetItem.itemId,
+                activeQueryTrackingNumber = targetItem.trackingNumber,
+                activeQueryNonce = nextNonce,
+                activeLiveStepText = "正在静默连接中国邮政…",
+                items = state.items.map { item ->
+                    if (item.itemId == targetItem.itemId) {
+                        item.copy(
+                            status = BatchItemStatus.QUERYING,
+                            statusDetail = "正在静默连接中国邮政…"
+                        )
+                    } else {
+                        item
+                    }
+                }
+            )
+        }
+
+        onDispatchEngineRequest(
+            ActiveSilentEngineRequest(
+                nonce = nextNonce,
+                trackingNumber = targetItem.trackingNumber,
+                forceFullReload = shouldForceReload,
+                source = SilentQuerySource.BATCH_QUEUE
+            )
+        )
+    }
+}

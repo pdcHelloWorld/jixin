@@ -22,8 +22,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.rounded.LocalShipping
-import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -43,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.OrderItem
+import com.example.ui.theme.AppIcons
 import com.example.ui.theme.LocalYouxinColors
 import com.example.ui.theme.MonoCodeFontFamily
 import java.util.Locale
@@ -50,6 +49,7 @@ import java.util.Locale
 @Composable
 fun OrderCard(
     order: OrderItem,
+    onViewDetailClick: (OrderItem) -> Unit,
     onViewLogisticsClick: (OrderItem) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -63,8 +63,9 @@ fun OrderCard(
 
     val priceIntegerPart = String.format(Locale.CHINA, "%.2f", order.price)
 
+    // Exact concentric geometry: R_outer (22dp) - inset (12dp) = R_inner (10dp)
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, extColors.cardBorder),
         shadowElevation = 1.dp,
@@ -75,7 +76,7 @@ fun OrderCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 13.dp)
+                .padding(12.dp)
         ) {
             // Row 1: Status badge + Province chip | Price
             Row(
@@ -118,7 +119,7 @@ fun OrderCard(
                         border = BorderStroke(0.5.dp, extColors.cardBorder)
                     ) {
                         Text(
-                            text = order.province.ifBlank { stringResource(R.string.province_guangdong) },
+                            text = order.province.ifBlank { stringResource(R.string.province_unknown) },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -151,7 +152,7 @@ fun OrderCard(
 
             // Row 2: Signature Sender -> Receiver Route Strip
             Surface(
-                shape = RoundedCornerShape(13.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = extColors.routeSurface,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -250,7 +251,7 @@ fun OrderCard(
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Schedule,
+                        imageVector = AppIcons.Schedule,
                         contentDescription = stringResource(R.string.label_order_time),
                         tint = extColors.mutedText,
                         modifier = Modifier.size(14.dp)
@@ -268,42 +269,103 @@ fun OrderCard(
                     )
                 }
 
-                if (order.isShipped) {
-                    Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    // Always available "详情" pill button for every order
                     Box(
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .clip(RoundedCornerShape(999.dp))
-                            .clickable { onViewLogisticsClick(order) }
-                            .testTag("view_logistics_${order.id}"),
+                            .clickable { onViewDetailClick(order) }
+                            .testTag("view_detail_${order.id}"),
                         contentAlignment = Alignment.Center
                     ) {
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer,
+                            color = if (order.isShipped) {
+                                extColors.routeSurface
+                            } else {
+                                MaterialTheme.colorScheme.primaryContainer
+                            },
                             border = BorderStroke(
                                 1.dp,
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                                if (order.isShipped) {
+                                    extColors.cardBorder
+                                } else {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                                }
                             )
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.LocalShipping,
+                                    imageVector = AppIcons.Description,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    tint = if (order.isShipped) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    },
                                     modifier = Modifier.size(14.dp)
                                 )
-                                Spacer(modifier = Modifier.width(5.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    text = stringResource(R.string.action_view_logistics),
+                                    text = stringResource(R.string.action_order_detail),
                                     style = MaterialTheme.typography.labelMedium.copy(
                                         fontWeight = FontWeight.SemiBold
                                     ),
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = if (order.isShipped) {
+                                        MaterialTheme.colorScheme.onSurface
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    }
                                 )
+                            }
+                        }
+                    }
+
+                    if (order.isShipped) {
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable { onViewLogisticsClick(order) }
+                                .testTag("view_logistics_${order.id}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                border = BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                                )
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = AppIcons.LocalShipping,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = stringResource(R.string.action_view_logistics),
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = FontWeight.SemiBold
+                                        ),
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
                             }
                         }
                     }
@@ -328,14 +390,14 @@ fun OrderCardSkeleton(modifier: Modifier = Modifier) {
     )
 
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, extColors.cardBorder),
         modifier = modifier
             .fillMaxWidth()
             .alpha(alpha)
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Column(modifier = Modifier.padding(12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -370,7 +432,7 @@ fun OrderCardSkeleton(modifier: Modifier = Modifier) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(44.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .background(extColors.routeSurface)
             )
             Spacer(modifier = Modifier.height(12.dp))
