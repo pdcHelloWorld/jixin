@@ -40,7 +40,7 @@ import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
 
 private const val SILENT_CHINA_POST_URL = "https://dey.11185.cn/wx/#/waybillSearch"
-private const val SENDER_PHONE_TAIL = "3796"
+private const val DEFAULT_SENDER_PHONE_TAIL = "3796"
 private const val SILENT_QUERY_TIMEOUT_MS = 18_500L
 private const val FAST_PATH_WATCHDOG_MS = 2_200L
 
@@ -468,7 +468,7 @@ private fun buildSilentChinaPostAutomationJs(
 
             var singleCharInputs = allInputs.filter(function(el) { return Number(el.maxLength) === 1; });
             if (singleCharInputs.length >= 4) {
-              reportProgress('正在自动填入寄件手机尾号 3796…');
+              reportProgress('正在自动填入寄件手机尾号 ' + phoneTail + '…');
               for (var i = 0; i < 4; i++) {
                 setNativeValue(singleCharInputs[i], phoneTail[i]);
               }
@@ -486,7 +486,7 @@ private fun buildSilentChinaPostAutomationJs(
               return /尾号|手机|后4位|后四位|4位|验证/.test(ph) || Number(el.maxLength) === 4 || Boolean(container);
             });
             if (tailInput) {
-              reportProgress('正在自动填入寄件手机尾号 3796…');
+              reportProgress('正在自动填入寄件手机尾号 ' + phoneTail + '…');
               setNativeValue(tailInput, phoneTail);
               state.tailSubmitted = true;
               state.tailSubmittedAt = Date.now();
@@ -509,7 +509,7 @@ private fun buildSilentChinaPostAutomationJs(
               });
               if (keys.length >= 10) {
                 state.tailKeypadRunning = true;
-                reportProgress('正在自动输入寄件手机尾号 3796…');
+                reportProgress('正在自动输入寄件手机尾号 ' + phoneTail + '…');
                 var digits = phoneTail.split('');
                 digits.forEach(function(d, idx) {
                   window.setTimeout(function() {
@@ -584,7 +584,7 @@ private fun buildSilentChinaPostAutomationJs(
               return;
             }
             if (state.tailSubmitted && elapsedSinceSubmit > 600 && /尾号错误|尾号不正确|手机号不一致|验证失败|尾号有误/.test(bodyText)) {
-              reportFatal('手机尾号 3796 校验未通过，请点击「跳转查询界面」核对寄/收件人尾号');
+              reportFatal('手机尾号 ' + phoneTail + ' 校验未通过，可在右上角设置中修改尾号或点击「跳转查询界面」手动查询');
               return;
             }
             if (elapsedSinceSubmit > 1500 && /暂无物流信息|暂未查到|无物流轨迹|没有查询到相关|暂无轨迹|暂无相关物流|未查询到物流|暂无运单信息|无物流记录/.test(bodyText)) {
@@ -672,6 +672,9 @@ private class UnifiedBridgeSession(
     var activeTrackingNumber: String = ""
 
     @Volatile
+    var activePhoneTail: String = DEFAULT_SENDER_PHONE_TAIL
+
+    @Volatile
     var spaReady: Boolean = false
 
     @Volatile
@@ -720,7 +723,7 @@ private class UnifiedBridgeSession(
             return
         }
 
-        val notice = ChinaPostTraceParser.extractNoticeFromJson(payload)
+        val notice = ChinaPostTraceParser.extractNoticeFromJson(payload, activePhoneTail)
         if (notice != null && notice.message.isNotBlank()) {
             if (settled.compareAndSet(false, true)) {
                 val outcome = when (notice.kind) {
@@ -791,11 +794,15 @@ private class UnifiedBridgeSession(
 @Composable
 fun UnifiedSilentChinaPostEngine(
     activeTrackingNumber: String?,
+    phoneTail: String,
     requestNonce: Int,
     forceFullReload: Boolean,
     onProgress: (requestNonce: Int, statusText: String) -> Unit,
     onOutcome: (requestNonce: Int, outcome: BatchQueryOutcome) -> Unit
 ) {
+    val normalizedPhoneTail = remember(phoneTail) {
+        phoneTail.filter { it.isDigit() }.takeLast(4).ifBlank { DEFAULT_SENDER_PHONE_TAIL }
+    }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     var rendererEpoch by remember { mutableIntStateOf(0) }
 
@@ -807,9 +814,10 @@ fun UnifiedSilentChinaPostEngine(
                 onOutcome = onOutcome
             )
         }
+        bridgeSession.activePhoneTail = normalizedPhoneTail
         var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
-        LaunchedEffect(activeTrackingNumber, requestNonce, forceFullReload, webViewRef) {
+        LaunchedEffect(activeTrackingNumber, normalizedPhoneTail, requestNonce, forceFullReload, webViewRef) {
             val view = webViewRef ?: return@LaunchedEffect
             val targetTracking = activeTrackingNumber?.trim().orEmpty()
 
@@ -848,6 +856,7 @@ fun UnifiedSilentChinaPostEngine(
 
             bridgeSession.activeNonce = requestNonce
             bridgeSession.activeTrackingNumber = targetTracking
+            bridgeSession.activePhoneTail = normalizedPhoneTail
             bridgeSession.searchSubmittedForNonce = -1
             bridgeSession.settled.set(false)
 
@@ -857,7 +866,7 @@ fun UnifiedSilentChinaPostEngine(
                     view.evaluateJavascript(
                         buildSilentChinaPostAutomationJs(
                             trackingNumber = targetTracking,
-                            phoneTail = SENDER_PHONE_TAIL,
+                            phoneTail = normalizedPhoneTail,
                             fastReuseReset = true
                         ),
                         null
@@ -945,7 +954,7 @@ fun UnifiedSilentChinaPostEngine(
                                     view.evaluateJavascript(
                                         buildSilentChinaPostAutomationJs(
                                             trackingNumber = trackingNo,
-                                            phoneTail = SENDER_PHONE_TAIL,
+                                            phoneTail = bridgeSession.activePhoneTail,
                                             fastReuseReset = false
                                         ),
                                         null

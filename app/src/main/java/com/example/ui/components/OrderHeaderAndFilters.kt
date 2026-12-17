@@ -41,13 +41,13 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DateRange
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -133,6 +133,7 @@ fun CollapsibleOrdersHeader(
     totalAmount: Double,
     averageOrderPrice: Double,
     authStatus: AuthStatus,
+    hasAvailableUpdate: Boolean,
     isLoadingOrRefreshing: Boolean,
     scanProgress: ScanProgress,
     lastSyncMs: Long?,
@@ -483,16 +484,17 @@ fun CollapsibleOrdersHeader(
                                 modifier = Modifier.testTag("account_settings_button")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.AccountCircle,
-                                    contentDescription = stringResource(R.string.action_account_settings),
+                                    imageVector = Icons.Rounded.Settings,
+                                    contentDescription = stringResource(R.string.title_app_settings),
                                     tint = Color.White,
-                                    modifier = Modifier.size(24.dp)
+                                    modifier = Modifier.size(23.dp)
                                 )
                             }
-                            val statusDotColor = when (authStatus) {
-                                AuthStatus.AUTHENTICATED -> Color(0xFF34D399)
-                                AuthStatus.LOGGING_IN, AuthStatus.CHECKING -> Color(0xFFFBBF24)
-                                AuthStatus.NEEDS_MANUAL_LOGIN -> Color(0xFFF87171)
+                            val statusDotColor = when {
+                                hasAvailableUpdate -> Color(0xFFFF6B6B)
+                                authStatus == AuthStatus.AUTHENTICATED -> Color(0xFF34D399)
+                                authStatus == AuthStatus.LOGGING_IN || authStatus == AuthStatus.CHECKING -> Color(0xFFFBBF24)
+                                else -> Color(0xFFF87171)
                             }
                             Box(
                                 modifier = Modifier

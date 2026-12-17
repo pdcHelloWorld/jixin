@@ -1,0 +1,138 @@
+name: Build & Release APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+    branches:
+      - main
+    paths:
+      - 'app/build.gradle.kts'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: '发布版本标签（留空则自动读取 app/build.gradle.kts 中的 versionName，例如 v1.0.1）'
+        required: false
+        default: ''
+      release_notes:
+        description: '更新日志说明（可选，留空自动生成提交记录）'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release tag
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag_name }}
+        run: |
+          VERSION_NAME=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          if [ -z "$VERSION_NAME" ]; then
+            VERSION_NAME="1.0.0"
+          fi
+
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            SHOULD_RELEASE="true"
+          elif [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            if [ -n "$INPUT_TAG" ]; then
+              TAG="$INPUT_TAG"
+            else
+              TAG="v${VERSION_NAME}"
+            fi
+            SHOULD_RELEASE="true"
+          else
+            # Push to main touching app/build.gradle.kts: auto-release only if v<versionName> does not exist yet
+            TAG="v${VERSION_NAME}"
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              echo "Release $TAG already exists; skipping automatic release on main push."
+              SHOULD_RELEASE="false"
+            else
+              SHOULD_RELEASE="true"
+            fi
+          fi
+
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "should_release=${SHOULD_RELEASE}" >> "$GITHUB_OUTPUT"
+          echo "Resolved tag=${TAG}, version_name=${VERSION_NAME}, should_release=${SHOULD_RELEASE}"
+
+      - name: Set up JDK 17
+        if: steps.meta.outputs.should_release == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle
+        if: steps.meta.outputs.should_release == 'true'
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure Gradle wrapper is executable
+        if: steps.meta.outputs.should_release == 'true'
+        run: chmod +x gradlew
+
+      - name: Prepare signing keystore & build APK
+        if: steps.meta.outputs.should_release == 'true'
+        id: build
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          if [ ! -f .env ] && [ -f .env.example ]; then
+            cp .env.example .env
+          fi
+
+          TAG="${{ steps.meta.outputs.tag }}"
+          mkdir -p dist
+
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "Building signed Release APK (R8 minified)..."
+            echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
+            export KEYSTORE_PATH="${GITHUB_WORKSPACE}/my-upload-key.jks"
+            ./gradlew :app:assembleRelease --no-daemon
+            APK_SRC=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+            BUILD_VARIANT="Release"
+          else
+            echo "Building APK with repo debug.keystore.base64 (signature-compatible with AI Studio builds)..."
+            if [ -f debug.keystore.base64 ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+            fi
+            ./gradlew :app:assembleDebug --no-daemon
+            APK_SRC=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
+            BUILD_VARIANT="Debug (统一签名)"
+          fi
+
+          if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then
+            echo "APK build output not found!"
+            exit 1
+          fi
+
+          APK_OUT="dist/youxin-orders-${TAG}.apk"
+          cp "$APK_SRC" "$APK_OUT"
+          echo "apk_path=${APK_OUT}" >> "$GITHUB_OUTPUT"
+          echo "build_variant=${BUILD_VARIANT}" >> "$GITHUB_OUTPUT"
+          ls -lh "$APK_OUT"
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.should_release == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "邮信订单 ${{ steps.meta.outputs.tag }}"
+          body: ${{ inputs.release_notes }}
+          generate_release_notes: ${{ inputs.release_notes == '' }}
+          make_latest: true
+          files: ${{ steps.build.outputs.apk_path }}

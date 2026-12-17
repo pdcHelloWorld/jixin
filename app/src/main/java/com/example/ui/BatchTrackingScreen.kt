@@ -88,6 +88,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun BatchTrackingScreen(
     state: BatchTrackingUiState,
+    trackingPhoneTail: String,
     onBack: () -> Unit,
     onSelectTimePreset: (BatchTimePreset) -> Unit,
     onApplyCustomTimeRange: (startMs: Long?, endMs: Long?) -> Unit,
@@ -225,7 +226,7 @@ fun BatchTrackingScreen(
                                 }
                             }
                             Text(
-                                text = stringResource(R.string.subtitle_batch_tracking),
+                                text = "中国邮政静默批量核验 · 自动尾号 $trackingPhoneTail",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color.White.copy(alpha = 0.78f),
                                 maxLines = 1
@@ -353,6 +354,7 @@ fun BatchTrackingScreen(
                                         Spacer(modifier = Modifier.height(12.dp))
                                         BatchActionControlCard(
                                             state = state,
+                                            trackingPhoneTail = trackingPhoneTail,
                                             onStartOrResume = onStartOrResumeBatch,
                                             onPause = onPauseBatch,
                                             onRetryAll = onRetryAll,

@@ -100,7 +100,7 @@ import com.example.model.OrderItem
 import com.example.model.OrderTab
 import com.example.model.ProvinceScope
 import com.example.model.TimeFilterState
-import com.example.ui.components.AccountSettingsSheet
+import com.example.ui.components.AppSettingsSheet
 import com.example.ui.components.CollapsibleOrdersHeader
 import com.example.ui.components.CustomTimeRangeSheet
 import com.example.ui.components.FloatingLiquidOrderTabBar
@@ -139,6 +139,7 @@ fun OrdersScreen(
         var seenFirstResume = false
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.onReturnedFromInstallPermissionSettings()
                 if (seenFirstResume) {
                     viewModel.onAppForegrounded()
                 } else {
@@ -368,6 +369,7 @@ fun OrdersScreen(
                     totalAmount = uiState.totalFilteredAmount,
                     averageOrderPrice = uiState.averageOrderPrice,
                     authStatus = uiState.authStatus,
+                    hasAvailableUpdate = uiState.hasAvailableUpdate,
                     isLoadingOrRefreshing = uiState.isLoading || uiState.isRefreshing,
                     scanProgress = uiState.scanProgress,
                     lastSyncMs = uiState.lastSyncMs,
@@ -597,6 +599,7 @@ fun OrdersScreen(
         // Unified, single-instance warm China Post engine shared by Home Sheet and Batch Tracking
         UnifiedSilentChinaPostEngine(
             activeTrackingNumber = uiState.activeSilentEngineRequest?.trackingNumber,
+            phoneTail = uiState.trackingPhoneTail,
             requestNonce = uiState.activeSilentEngineRequest?.nonce ?: 0,
             forceFullReload = uiState.activeSilentEngineRequest?.forceFullReload ?: false,
             onProgress = viewModel::onSilentEngineProgress,
@@ -647,6 +650,7 @@ fun OrdersScreen(
     ) {
         BatchTrackingScreen(
             state = batchUiState,
+            trackingPhoneTail = uiState.trackingPhoneTail,
             onBack = { showBatchTrackingScreen = false },
             onSelectTimePreset = viewModel::selectBatchTimePreset,
             onApplyCustomTimeRange = viewModel::applyBatchCustomTimeRange,
@@ -739,12 +743,26 @@ fun OrdersScreen(
         )
     }
 
-    // Account & Login Settings Modal Sheet
+    // Unified Settings Modal Sheet (Version & GitHub Update, Phone Tail, Backend Account)
     if (uiState.showAccountSheet) {
-        AccountSettingsSheet(
+        AppSettingsSheet(
             account = uiState.account,
             password = uiState.password,
             authStatus = uiState.authStatus,
+            trackingPhoneTail = uiState.trackingPhoneTail,
+            appUpdateState = uiState.appUpdateState,
+            preferUpdateMirror = uiState.preferUpdateMirror,
+            onSavePhoneTail = viewModel::updateTrackingPhoneTail,
+            onTogglePreferMirror = viewModel::setPreferUpdateMirror,
+            onCheckUpdate = { viewModel.checkForAppUpdate(manual = true) },
+            onDownloadUpdate = viewModel::startAppUpdateDownload,
+            onCancelDownload = viewModel::cancelAppUpdateDownload,
+            onInstallUpdate = viewModel::installDownloadedUpdate,
+            onOpenUnknownSourcesSettings = {
+                runCatching {
+                    context.startActivity(viewModel.appUpdateManager.buildUnknownSourcesSettingsIntent())
+                }
+            },
             onSaveAndRelogin = viewModel::updateCredentialsAndRelogin,
             onOpenWebLogin = viewModel::openInteractiveWebLogin,
             onDismiss = viewModel::dismissAccountSheet

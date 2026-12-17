@@ -142,7 +142,10 @@ object ChinaPostTraceParser {
      * Inspects an intercepted JSON payload to distinguish between an explicit "no trace yet"
      * response and a real failure (phone-tail mismatch or graphics CAPTCHA).
      */
-    fun extractNoticeFromJson(rawJson: String): ExplicitJsonNotice? {
+    fun extractNoticeFromJson(
+        rawJson: String,
+        phoneTail: String = com.example.model.TrackingSettings.DEFAULT_CHINA_POST_PHONE_TAIL
+    ): ExplicitJsonNotice? {
         val trimmed = rawJson.trim()
         if (!trimmed.startsWith("{")) return null
         val root = runCatching { JSONObject(trimmed) }.getOrNull() ?: return null
@@ -157,7 +160,7 @@ object ChinaPostTraceParser {
         if (isFailureTailMsg) {
             return ExplicitJsonNotice(
                 kind = JsonNoticeKind.ABNORMAL,
-                message = "寄件人/收件人手机尾号 3796 校验未通过：$msg"
+                message = "寄件人/收件人手机尾号 $phoneTail 校验未通过：$msg"
             )
         }
         if (msg.contains("图形验证") || msg.contains("滑块") || msg.contains("拼图") || msg.contains("人机验证")) {

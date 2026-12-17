@@ -218,6 +218,7 @@ fun BatchTimeRangeSelectorBar(
 @Composable
 fun BatchActionControlCard(
     state: BatchTrackingUiState,
+    trackingPhoneTail: String,
     onStartOrResume: () -> Unit,
     onPause: () -> Unit,
     onRetryAll: () -> Unit,
@@ -355,7 +356,7 @@ fun BatchActionControlCard(
                             val step = state.activeLiveStepText.ifBlank { "正在静默查询中国邮政…" }
                             if (curNo.isNotBlank()) "$curNo · $step" else step
                         } else if (completed >= total) {
-                            "批量查询已完成 · 尾号 3796 自动核验"
+                            "批量查询已完成 · 尾号 $trackingPhoneTail 自动核验"
                         } else {
                             "已暂停 · 剩余 ${state.pendingCount} 单待查"
                         }

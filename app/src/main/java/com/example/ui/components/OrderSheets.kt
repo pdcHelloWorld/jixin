@@ -37,7 +37,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -57,13 +56,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
-import com.example.model.AuthStatus
 import com.example.model.InlineTrackingState
 import com.example.model.LogisticsState
 import com.example.model.OrderItem
@@ -772,151 +768,6 @@ private fun TimePointSelector(
                         )
                     }
                 }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun AccountSettingsSheet(
-    account: String,
-    password: String,
-    authStatus: AuthStatus,
-    onSaveAndRelogin: (account: String, password: String) -> Unit,
-    onOpenWebLogin: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val extColors = LocalYouxinColors.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var accountDraft by remember(account) { mutableStateOf(account) }
-    var passwordDraft by remember(password) { mutableStateOf(password) }
-    var showPassword by remember { mutableStateOf(false) }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        containerColor = MaterialTheme.colorScheme.surface
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = stringResource(R.string.label_account_title),
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                val (badgeBg, badgeText, statusLabel) = when (authStatus) {
-                    AuthStatus.AUTHENTICATED -> Triple(
-                        extColors.shippedBg,
-                        extColors.shippedText,
-                        stringResource(R.string.label_session_active)
-                    )
-                    AuthStatus.LOGGING_IN, AuthStatus.CHECKING -> Triple(
-                        extColors.pendingBg,
-                        extColors.pendingText,
-                        stringResource(R.string.label_session_connecting)
-                    )
-                    AuthStatus.NEEDS_MANUAL_LOGIN -> Triple(
-                        MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
-                        MaterialTheme.colorScheme.error,
-                        stringResource(R.string.label_session_needs_login)
-                    )
-                }
-                Surface(shape = RoundedCornerShape(999.dp), color = badgeBg) {
-                    Text(
-                        text = statusLabel,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = badgeText,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "已接入后台：yzwadmin.youjixin.asia",
-                style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoCodeFontFamily),
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            OutlinedTextField(
-                value = accountDraft,
-                onValueChange = { accountDraft = it },
-                label = { Text(stringResource(R.string.label_account_input)) },
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("account_username_input")
-            )
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            OutlinedTextField(
-                value = passwordDraft,
-                onValueChange = { passwordDraft = it },
-                label = { Text(stringResource(R.string.label_password_input)) },
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                    IconButton(onClick = { showPassword = !showPassword }) {
-                        Icon(
-                            imageVector = if (showPassword) AppIcons.VisibilityOff else AppIcons.Visibility,
-                            contentDescription = if (showPassword) "隐藏密码" else "显示密码"
-                        )
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("account_password_input")
-            )
-
-            Spacer(modifier = Modifier.height(18.dp))
-
-            Button(
-                onClick = { onSaveAndRelogin(accountDraft, passwordDraft) },
-                enabled = accountDraft.isNotBlank() && passwordDraft.isNotBlank(),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("save_and_relogin_button")
-            ) {
-                Text(text = stringResource(R.string.action_save_and_login))
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            OutlinedButton(
-                onClick = onOpenWebLogin,
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, extColors.cardBorder),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("open_web_login_button")
-            ) {
-                Icon(
-                    imageVector = AppIcons.Language,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(text = stringResource(R.string.action_web_login))
             }
         }
     }

@@ -3,16 +3,20 @@ package com.example.viewmodel
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
+import com.example.data.AppUpdateManager
 import com.example.data.AuthExpiredException
 import com.example.data.OrderApiClient
 import com.example.data.OrderJsonParser
 import com.example.data.OrderRepository
 import com.example.data.OrderSnapshotCache
 import com.example.data.SessionStore
+import com.example.model.AppUpdateState
 import com.example.model.AuthStatus
 import com.example.model.BatchQueryOutcome
 import com.example.model.BatchTimePreset
 import com.example.model.BatchTrackingTab
+import com.example.model.GitHubReleaseInfo
 import com.example.model.InlineTrackingState
 import com.example.model.LogisticsState
 import com.example.model.OrderDetailUiState
@@ -22,6 +26,7 @@ import com.example.model.ProvinceScope
 import com.example.model.ScanProgress
 import com.example.model.TimeFilterState
 import com.example.model.TimePreset
+import com.example.model.TrackingSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -61,8 +66,16 @@ data class OrdersUiState(
     val logisticsState: LogisticsState = LogisticsState.Idle,
     val inlineTrackingState: InlineTrackingState = InlineTrackingState.Idle,
     val activeSilentEngineRequest: ActiveSilentEngineRequest? = null,
-    val orderDetailState: OrderDetailUiState = OrderDetailUiState.Closed
+    val orderDetailState: OrderDetailUiState = OrderDetailUiState.Closed,
+    val trackingPhoneTail: String = TrackingSettings.DEFAULT_CHINA_POST_PHONE_TAIL,
+    val appUpdateState: AppUpdateState = AppUpdateState.Idle,
+    val preferUpdateMirror: Boolean = true
 ) {
+    val hasAvailableUpdate: Boolean
+        get() = appUpdateState is AppUpdateState.Available ||
+            appUpdateState is AppUpdateState.Downloading ||
+            appUpdateState is AppUpdateState.ReadyToInstall
+
     val activeTimeFilter: TimeFilterState
         get() = timeFiltersByTab[selectedTab] ?: TimeFilterState()
 
@@ -103,6 +116,8 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
         apiClient = OrderApiClient(),
         snapshotCache = OrderSnapshotCache(application.applicationContext)
     )
+
+    val appUpdateManager = AppUpdateManager(application.applicationContext)
 
     private val sharedTraceCache = TrackingTraceCache()
     private val engineNonceCounter = AtomicInteger(0)
@@ -146,16 +161,20 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
     private var logisticsJob: Job? = null
     private var orderDetailJob: Job? = null
     private var logisticsSearchJob: Job? = null
+    private var updateCheckJob: Job? = null
+    private var updateDownloadJob: Job? = null
 
     private val trackingLikeRegex = Regex("""[A-Za-z0-9]{3,}""")
 
     init {
         bootstrapSessionAndLoad()
+        checkForAppUpdate(manual = false)
     }
 
     private fun bootstrapSessionAndLoad() {
         viewModelScope.launch {
             val session = repository.loadStoredSession()
+            val savedPhoneTail = repository.loadTrackingPhoneTail()
             val snapshot = repository.loadPersistedSnapshot(session.account)
             val snapshotRawByTab = snapshot?.tabs?.mapValues { it.value.orders }.orEmpty()
             val snapshotSyncByTab = snapshot?.tabs?.mapValues { it.value.fetchedAtMs }.orEmpty()
@@ -174,6 +193,7 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                 state.copy(
                     account = session.account,
                     password = session.password,
+                    trackingPhoneTail = savedPhoneTail,
                     authStatus = if (session.token.isNotBlank()) AuthStatus.AUTHENTICATED else AuthStatus.LOGGING_IN,
                     rawOrdersByTab = snapshotRawByTab,
                     lastSyncMsByTab = snapshotSyncByTab,
@@ -594,6 +614,213 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             startAutoLogin()
+        }
+    }
+
+    fun updateTrackingPhoneTail(rawTail: String) {
+        val digits = rawTail.filter { it.isDigit() }.takeLast(4)
+        if (digits.length != 4) return
+        viewModelScope.launch {
+            val saved = repository.saveTrackingPhoneTail(digits)
+            if (saved != _uiState.value.trackingPhoneTail) {
+                sharedTraceCache.clear()
+            }
+            _uiState.update { it.copy(trackingPhoneTail = saved) }
+        }
+    }
+
+    fun setPreferUpdateMirror(prefer: Boolean) {
+        _uiState.update { it.copy(preferUpdateMirror = prefer) }
+    }
+
+    fun checkForAppUpdate(manual: Boolean = true) {
+        val current = _uiState.value.appUpdateState
+        if (current is AppUpdateState.Downloading) return
+        updateCheckJob?.cancel()
+        if (manual) {
+            _uiState.update { it.copy(appUpdateState = AppUpdateState.Checking) }
+        }
+        updateCheckJob = viewModelScope.launch {
+            val result = appUpdateManager.checkLatestRelease(BuildConfig.VERSION_NAME)
+            result.fold(
+                onSuccess = { outcome ->
+                    when (outcome) {
+                        is AppUpdateManager.CheckOutcome.UpdateAvailable -> {
+                            _uiState.update { it.copy(appUpdateState = AppUpdateState.Available(outcome.release)) }
+                        }
+                        is AppUpdateManager.CheckOutcome.AlreadyLatest -> {
+                            if (manual) {
+                                _uiState.update {
+                                    it.copy(
+                                        appUpdateState = AppUpdateState.UpToDate(
+                                            currentVersion = BuildConfig.VERSION_NAME,
+                                            latestTag = outcome.latestTag
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                        is AppUpdateManager.CheckOutcome.NoReleasesYet -> {
+                            if (manual) {
+                                _uiState.update {
+                                    it.copy(appUpdateState = AppUpdateState.Error(outcome.message))
+                                }
+                            }
+                        }
+                    }
+                },
+                onFailure = { err ->
+                    if (manual) {
+                        _uiState.update {
+                            it.copy(
+                                appUpdateState = AppUpdateState.Error(
+                                    message = err.message ?: "检查更新失败，请检查网络连接后重试"
+                                )
+                            )
+                        }
+                    }
+                }
+            )
+        }
+    }
+
+    fun startAppUpdateDownload(release: GitHubReleaseInfo) {
+        updateDownloadJob?.cancel()
+        val preferMirror = _uiState.value.preferUpdateMirror
+        _uiState.update {
+            it.copy(
+                appUpdateState = AppUpdateState.Downloading(
+                    release = release,
+                    downloadedBytes = 0L,
+                    totalBytes = release.apkSizeBytes,
+                    progress = 0f,
+                    viaMirror = preferMirror
+                )
+            )
+        }
+        updateDownloadJob = viewModelScope.launch {
+            val downloadResult = appUpdateManager.downloadApk(
+                release = release,
+                preferMirror = preferMirror,
+                onProgress = { downloaded, total, progress, viaMirror ->
+                    _uiState.update { state ->
+                        if (state.appUpdateState is AppUpdateState.Downloading) {
+                            state.copy(
+                                appUpdateState = AppUpdateState.Downloading(
+                                    release = release,
+                                    downloadedBytes = downloaded,
+                                    totalBytes = total,
+                                    progress = progress,
+                                    viaMirror = viaMirror
+                                )
+                            )
+                        } else {
+                            state
+                        }
+                    }
+                }
+            )
+            downloadResult.fold(
+                onSuccess = { apkFile ->
+                    val status = appUpdateManager.launchApkInstaller(apkFile.absolutePath)
+                    when (status) {
+                        AppUpdateManager.InstallLaunchStatus.LAUNCHED -> {
+                            _uiState.update {
+                                it.copy(
+                                    appUpdateState = AppUpdateState.ReadyToInstall(
+                                        release = release,
+                                        apkPath = apkFile.absolutePath,
+                                        needsUnknownSourcesPermission = false
+                                    )
+                                )
+                            }
+                        }
+                        AppUpdateManager.InstallLaunchStatus.NEEDS_UNKNOWN_SOURCES_PERMISSION -> {
+                            _uiState.update {
+                                it.copy(
+                                    appUpdateState = AppUpdateState.ReadyToInstall(
+                                        release = release,
+                                        apkPath = apkFile.absolutePath,
+                                        needsUnknownSourcesPermission = true
+                                    )
+                                )
+                            }
+                        }
+                        AppUpdateManager.InstallLaunchStatus.FILE_MISSING,
+                        AppUpdateManager.InstallLaunchStatus.FAILED -> {
+                            _uiState.update {
+                                it.copy(
+                                    appUpdateState = AppUpdateState.Error(
+                                        message = "无法拉起系统安装器，请重试或通过浏览器下载安装",
+                                        release = release
+                                    )
+                                )
+                            }
+                        }
+                    }
+                },
+                onFailure = { err ->
+                    if (err is CancellationException) return@fold
+                    _uiState.update {
+                        it.copy(
+                            appUpdateState = AppUpdateState.Error(
+                                message = err.message ?: "安装包下载失败，可切换下载线路或重试",
+                                release = release
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun cancelAppUpdateDownload() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        val current = _uiState.value.appUpdateState
+        if (current is AppUpdateState.Downloading) {
+            _uiState.update { it.copy(appUpdateState = AppUpdateState.Available(current.release)) }
+        }
+    }
+
+    fun installDownloadedUpdate(): AppUpdateManager.InstallLaunchStatus {
+        val current = _uiState.value.appUpdateState as? AppUpdateState.ReadyToInstall
+            ?: return AppUpdateManager.InstallLaunchStatus.FILE_MISSING
+        val status = appUpdateManager.launchApkInstaller(current.apkPath)
+        when (status) {
+            AppUpdateManager.InstallLaunchStatus.NEEDS_UNKNOWN_SOURCES_PERMISSION -> {
+                _uiState.update {
+                    it.copy(appUpdateState = current.copy(needsUnknownSourcesPermission = true))
+                }
+            }
+            AppUpdateManager.InstallLaunchStatus.LAUNCHED -> {
+                _uiState.update {
+                    it.copy(appUpdateState = current.copy(needsUnknownSourcesPermission = false))
+                }
+            }
+            AppUpdateManager.InstallLaunchStatus.FILE_MISSING -> {
+                _uiState.update {
+                    it.copy(appUpdateState = AppUpdateState.Available(current.release))
+                }
+            }
+            AppUpdateManager.InstallLaunchStatus.FAILED -> {
+                _uiState.update {
+                    it.copy(
+                        appUpdateState = AppUpdateState.Error(
+                            message = "拉起系统安装器失败，请重试",
+                            release = current.release
+                        )
+                    )
+                }
+            }
+        }
+        return status
+    }
+
+    fun onReturnedFromInstallPermissionSettings() {
+        val current = _uiState.value.appUpdateState as? AppUpdateState.ReadyToInstall ?: return
+        if (current.needsUnknownSourcesPermission && appUpdateManager.canRequestPackageInstalls()) {
+            installDownloadedUpdate()
         }
     }
 

@@ -54,6 +54,20 @@ class OrderRepository(
 
     suspend fun loadStoredSession(): StoredSession = sessionStore.loadSession()
 
+    suspend fun loadTrackingPhoneTail(): String =
+        sessionStore.loadTrackingSettings().chinaPostPhoneTail
+
+    suspend fun saveTrackingPhoneTail(phoneTail: String): String {
+        val current = sessionStore.loadTrackingSettings()
+        val cleanTail = phoneTail.filter { it.isDigit() }.takeLast(4)
+            .ifBlank { com.example.model.TrackingSettings.DEFAULT_CHINA_POST_PHONE_TAIL }
+        sessionStore.saveTrackingSettings(
+            channel = current.channel,
+            chinaPostPhoneTail = cleanTail
+        )
+        return cleanTail
+    }
+
     /**
      * Loads the persisted on-device snapshot for instant cold-start display and hydrates
      * the in-memory logistics map (while intentionally keeping network sync able to refresh).

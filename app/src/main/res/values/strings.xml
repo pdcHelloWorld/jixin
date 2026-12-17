@@ -103,4 +103,11 @@
     <string name="action_collapse_letter">收起正文</string>
     <string name="action_preview_stationery">查看信纸</string>
     <string name="toast_copied_generic">已复制到剪贴板</string>
+    <string name="title_app_settings">设置</string>
+    <string name="settings_section_update">版本与检查更新</string>
+    <string name="settings_section_tracking_tail">物流查询手机尾号</string>
+    <string name="settings_tracking_tail_hint">静默查询中国邮政物流轨迹时自动填写的寄/收件人手机后4位，修改后单条与批量查物流立即生效。</string>
+    <string name="label_phone_tail_input">手机后4位尾号</string>
+    <string name="action_save_tail">保存尾号</string>
+    <string name="action_check_update">检查 GitHub 新版本</string>
 </resources>
