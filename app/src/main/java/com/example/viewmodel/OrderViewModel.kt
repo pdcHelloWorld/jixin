@@ -11,6 +11,8 @@ import com.example.data.OrderJsonParser
 import com.example.data.OrderRepository
 import com.example.data.OrderSnapshotCache
 import com.example.data.SessionStore
+import com.example.model.AnalyticsPartyRole
+import com.example.model.AnalyticsRankSortMetric
 import com.example.model.AnalyticsRegionFilter
 import com.example.model.AnalyticsTimePreset
 import com.example.model.AnalyticsTrendMetric
@@ -322,8 +324,17 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
     fun selectAnalyticsStatusSlice(statusName: String?) =
         analyticsCoordinator.selectStatusSlice(statusName)
 
+    fun selectAnalyticsProvinceSortMetric(metric: AnalyticsRankSortMetric) =
+        analyticsCoordinator.selectProvinceSortMetric(metric)
+
     fun drillDownAnalyticsProvince(provinceName: String) =
         analyticsCoordinator.drillDownProvince(provinceName)
+
+    fun selectAnalyticsPartyRole(role: AnalyticsPartyRole) =
+        analyticsCoordinator.selectPartyRole(role)
+
+    fun selectAnalyticsPartySortMetric(metric: AnalyticsRankSortMetric) =
+        analyticsCoordinator.selectPartySortMetric(metric)
 
     fun onSilentEngineProgress(nonce: Int, message: String) {
         val active = _uiState.value.activeSilentEngineRequest ?: return

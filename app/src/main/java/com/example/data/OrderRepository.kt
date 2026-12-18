@@ -513,7 +513,7 @@ class OrderRepository(
             throw AuthExpiredException("尚未登录")
         }
 
-        val maxAnalyticsPages = 160
+        val maxAnalyticsPages = 400
         val matched = mutableListOf<OrderItem>()
         var fetchedRows = 0
         var sourceCount = 0
@@ -521,8 +521,13 @@ class OrderRepository(
         var newestAnchorMs = maxOf(endMs, nowMs)
         var lastKnownProgress: Float? = null
         var lastReachedDate = ""
+        val spanMs = (endMs - startMs).coerceAtLeast(0L)
         val dateFmt = java.text.SimpleDateFormat(
-            if ((endMs - startMs) <= 48L * 60L * 60L * 1000L) "MM-dd HH:mm" else "MM-dd",
+            when {
+                spanMs <= 48L * 60L * 60L * 1000L -> "MM-dd HH:mm"
+                spanMs > 120L * 24L * 60L * 60L * 1000L -> "yy-MM-dd"
+                else -> "MM-dd"
+            },
             java.util.Locale.CHINA
         )
 

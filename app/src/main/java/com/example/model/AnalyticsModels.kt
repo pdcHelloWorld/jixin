@@ -44,12 +44,32 @@ enum class AnalyticsTimePreset(val label: String) {
     LAST_7_DAYS("近7天"),
     LAST_30_DAYS("近30天"),
     THIS_MONTH("本月"),
+    LAST_3_MONTHS("近3个月"),
+    LAST_6_MONTHS("近半年"),
+    LAST_1_YEAR("近一年"),
     CUSTOM("自定义")
 }
 
 enum class AnalyticsTrendMetric(val label: String) {
     ORDER_COUNT("按单量"),
     TOTAL_AMOUNT("按金额")
+}
+
+enum class AnalyticsTrendGranularity(val label: String) {
+    HOURLY("按小时"),
+    DAILY("按日"),
+    MONTHLY("按月")
+}
+
+enum class AnalyticsRankSortMetric(val label: String) {
+    ORDER_COUNT("订单数"),
+    TOTAL_AMOUNT("合计总价"),
+    AVG_PRICE("均价")
+}
+
+enum class AnalyticsPartyRole(val label: String) {
+    SENDER("寄件人"),
+    RECEIVER("收件人")
 }
 
 @Immutable
@@ -108,6 +128,16 @@ data class ProvinceBreakdownItem(
 )
 
 @Immutable
+data class PartyRankingItem(
+    val name: String,
+    val provinceName: String,
+    val provinceShortName: String,
+    val orderCount: Int,
+    val totalAmount: Double,
+    val avgPrice: Double
+)
+
+@Immutable
 data class AnalyticsScanProgress(
     val statusText: String = "",
     val scannedPages: Int = 0,
@@ -122,6 +152,10 @@ data class AnalyticsUiState(
     val selectedTimeRange: AnalyticsTimeRange = AnalyticsTimeRanges.forPreset(AnalyticsTimePreset.LAST_7_DAYS),
     val selectedRegion: AnalyticsRegionFilter = AnalyticsRegionFilter.All,
     val trendMetric: AnalyticsTrendMetric = AnalyticsTrendMetric.ORDER_COUNT,
+    val trendGranularity: AnalyticsTrendGranularity = AnalyticsTrendGranularity.DAILY,
+    val provinceSortMetric: AnalyticsRankSortMetric = AnalyticsRankSortMetric.ORDER_COUNT,
+    val partyRole: AnalyticsPartyRole = AnalyticsPartyRole.SENDER,
+    val partySortMetric: AnalyticsRankSortMetric = AnalyticsRankSortMetric.ORDER_COUNT,
     val selectedTrendIndex: Int? = null,
     val selectedStatusName: String? = null,
     val showCustomTimeSheet: Boolean = false,
@@ -133,9 +167,10 @@ data class AnalyticsUiState(
     val hasLoadedOnce: Boolean = false,
     val summary: AnalyticsSummary = AnalyticsSummary(),
     val trendBuckets: List<TrendBucket> = emptyList(),
-    val isHourlyTrend: Boolean = false,
     val statusBreakdown: List<StatusBreakdownItem> = emptyList(),
     val provinceBreakdown: List<ProvinceBreakdownItem> = emptyList(),
+    val partyRanking: List<PartyRankingItem> = emptyList(),
+    val totalDistinctPartyCount: Int = 0,
     val provinceCountsInPeriod: Map<String, Int> = emptyMap()
 )
 
@@ -145,6 +180,9 @@ object AnalyticsTimeRanges {
 
     private val mdFormatter = ThreadLocal.withInitial {
         SimpleDateFormat("MM-dd", Locale.CHINA)
+    }
+    private val ymdFormatter = ThreadLocal.withInitial {
+        SimpleDateFormat("yy-MM-dd", Locale.CHINA)
     }
     private val mdHourFormatter = ThreadLocal.withInitial {
         SimpleDateFormat("MM-dd HH:00", Locale.CHINA)
@@ -221,6 +259,36 @@ object AnalyticsTimeRanges {
                     spanDescription = "${formatMd(start)} ~ ${formatMd(nowMs)}"
                 )
             }
+            AnalyticsTimePreset.LAST_3_MONTHS -> {
+                val start = shiftMonthsStartOfDay(nowMs, -3)
+                AnalyticsTimeRange(
+                    preset = preset,
+                    startMs = start,
+                    endMs = nowMs,
+                    label = "近3个月",
+                    spanDescription = "${formatYmd(start)} ~ ${formatYmd(nowMs)}"
+                )
+            }
+            AnalyticsTimePreset.LAST_6_MONTHS -> {
+                val start = shiftMonthsStartOfDay(nowMs, -6)
+                AnalyticsTimeRange(
+                    preset = preset,
+                    startMs = start,
+                    endMs = nowMs,
+                    label = "近半年",
+                    spanDescription = "${formatYmd(start)} ~ ${formatYmd(nowMs)}"
+                )
+            }
+            AnalyticsTimePreset.LAST_1_YEAR -> {
+                val start = shiftMonthsStartOfDay(nowMs, -12)
+                AnalyticsTimeRange(
+                    preset = preset,
+                    startMs = start,
+                    endMs = nowMs,
+                    label = "近一年",
+                    spanDescription = "${formatYmd(start)} ~ ${formatYmd(nowMs)}"
+                )
+            }
             AnalyticsTimePreset.CUSTOM -> forPreset(AnalyticsTimePreset.LAST_7_DAYS, nowMs)
         }
     }
@@ -248,6 +316,15 @@ object AnalyticsTimeRanges {
         set(Calendar.MILLISECOND, 0)
     }.timeInMillis
 
+    private fun shiftMonthsStartOfDay(ms: Long, deltaMonths: Int): Long = Calendar.getInstance().apply {
+        timeInMillis = ms
+        add(Calendar.MONTH, deltaMonths)
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+
     private fun floorToHour(ms: Long): Long = Calendar.getInstance().apply {
         timeInMillis = ms
         set(Calendar.MINUTE, 0)
@@ -256,6 +333,7 @@ object AnalyticsTimeRanges {
     }.timeInMillis
 
     private fun formatMd(ms: Long): String = mdFormatter.get()!!.format(Date(ms))
+    private fun formatYmd(ms: Long): String = ymdFormatter.get()!!.format(Date(ms))
 }
 
 /**

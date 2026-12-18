@@ -2,16 +2,20 @@ package com.example.viewmodel
 
 import com.example.data.AuthExpiredException
 import com.example.data.OrderRepository
+import com.example.model.AnalyticsPartyRole
+import com.example.model.AnalyticsRankSortMetric
 import com.example.model.AnalyticsRegionFilter
 import com.example.model.AnalyticsScanProgress
 import com.example.model.AnalyticsSummary
 import com.example.model.AnalyticsTimePreset
 import com.example.model.AnalyticsTimeRange
 import com.example.model.AnalyticsTimeRanges
+import com.example.model.AnalyticsTrendGranularity
 import com.example.model.AnalyticsTrendMetric
 import com.example.model.AnalyticsUiState
 import com.example.model.ChinaProvinces
 import com.example.model.OrderItem
+import com.example.model.PartyRankingItem
 import com.example.model.ProvinceBreakdownItem
 import com.example.model.StatusBreakdownItem
 import com.example.model.TrendBucket
@@ -136,6 +140,23 @@ class DataAnalyticsCoordinator(
     fun setTrendMetric(metric: AnalyticsTrendMetric) {
         if (_uiState.value.trendMetric == metric) return
         _uiState.update { it.copy(trendMetric = metric) }
+    }
+
+    fun selectProvinceSortMetric(metric: AnalyticsRankSortMetric) {
+        if (_uiState.value.provinceSortMetric == metric) return
+        _uiState.update { it.copy(provinceSortMetric = metric) }
+        recomputeMetricsAsync()
+    }
+
+    fun selectPartyRole(role: AnalyticsPartyRole) {
+        if (_uiState.value.partyRole == role) return
+        _uiState.update { it.copy(partyRole = role) }
+        recomputeMetricsAsync()
+    }
+
+    fun selectPartySortMetric(metric: AnalyticsRankSortMetric) {
+        if (_uiState.value.partySortMetric == metric) return
+        _uiState.update { it.copy(partySortMetric = metric) }
         recomputeMetricsAsync()
     }
 
@@ -206,7 +227,9 @@ class DataAnalyticsCoordinator(
                         allOrders = orders,
                         range = range,
                         region = stateSnapshot.selectedRegion,
-                        trendMetric = stateSnapshot.trendMetric
+                        provinceSortMetric = stateSnapshot.provinceSortMetric,
+                        partyRole = stateSnapshot.partyRole,
+                        partySortMetric = stateSnapshot.partySortMetric
                     )
                 }
                 if (fetchGeneration != generation) return@launch
@@ -219,9 +242,11 @@ class DataAnalyticsCoordinator(
                         hasLoadedOnce = true,
                         summary = computed.summary,
                         trendBuckets = computed.trendBuckets,
-                        isHourlyTrend = computed.isHourlyTrend,
+                        trendGranularity = computed.trendGranularity,
                         statusBreakdown = computed.statusBreakdown,
                         provinceBreakdown = computed.provinceBreakdown,
+                        partyRanking = computed.partyRanking,
+                        totalDistinctPartyCount = computed.totalDistinctPartyCount,
                         provinceCountsInPeriod = computed.provinceCountsInPeriod,
                         selectedTrendIndex = null,
                         selectedStatusName = null
@@ -263,16 +288,20 @@ class DataAnalyticsCoordinator(
                     allOrders = orders,
                     range = snapshot.selectedTimeRange,
                     region = snapshot.selectedRegion,
-                    trendMetric = snapshot.trendMetric
+                    provinceSortMetric = snapshot.provinceSortMetric,
+                    partyRole = snapshot.partyRole,
+                    partySortMetric = snapshot.partySortMetric
                 )
             }
             _uiState.update {
                 it.copy(
                     summary = computed.summary,
                     trendBuckets = computed.trendBuckets,
-                    isHourlyTrend = computed.isHourlyTrend,
+                    trendGranularity = computed.trendGranularity,
                     statusBreakdown = computed.statusBreakdown,
                     provinceBreakdown = computed.provinceBreakdown,
+                    partyRanking = computed.partyRanking,
+                    totalDistinctPartyCount = computed.totalDistinctPartyCount,
                     provinceCountsInPeriod = computed.provinceCountsInPeriod
                 )
             }
@@ -282,23 +311,27 @@ class DataAnalyticsCoordinator(
     private data class ComputedAnalytics(
         val summary: AnalyticsSummary,
         val trendBuckets: List<TrendBucket>,
-        val isHourlyTrend: Boolean,
+        val trendGranularity: AnalyticsTrendGranularity,
         val statusBreakdown: List<StatusBreakdownItem>,
         val provinceBreakdown: List<ProvinceBreakdownItem>,
+        val partyRanking: List<PartyRankingItem>,
+        val totalDistinctPartyCount: Int,
         val provinceCountsInPeriod: Map<String, Int>
     )
 
     companion object {
         private const val HOUR_MS = 60L * 60L * 1000L
         private const val DAY_MS = 24L * HOUR_MS
+        private const val TOP_PARTY_LIMIT = 30
 
         private fun computeAnalytics(
             allOrders: List<OrderItem>,
             range: AnalyticsTimeRange,
             region: AnalyticsRegionFilter,
-            trendMetric: AnalyticsTrendMetric
+            provinceSortMetric: AnalyticsRankSortMetric,
+            partyRole: AnalyticsPartyRole,
+            partySortMetric: AnalyticsRankSortMetric
         ): ComputedAnalytics {
-            // National totals & province distribution across the whole period
             var nationalCount = 0
             var nationalAmount = 0.0
             var gdCount = 0
@@ -341,7 +374,10 @@ class DataAnalyticsCoordinator(
                 }
             }
             val statusBreakdown = statusAcc.entries
-                .sortedWith(compareByDescending<Map.Entry<String, Pair<Int, Double>>> { it.value.first }.thenByDescending { it.value.second })
+                .sortedWith(
+                    compareByDescending<Map.Entry<String, Pair<Int, Double>>> { it.value.first }
+                        .thenByDescending { it.value.second }
+                )
                 .map { (name, pair) ->
                     val cnt = pair.first
                     val amt = pair.second
@@ -354,7 +390,7 @@ class DataAnalyticsCoordinator(
                     )
                 }
 
-            // Province breakdown (within active region filter, or non-GD/all)
+            // Province breakdown supporting 3-way sorting (订单数 / 合计总价 / 均价)
             val provAcc = HashMap<String, Pair<Int, Double>>()
             for (order in filtered) {
                 val normProv = ChinaProvinces.normalize(order.province)
@@ -365,38 +401,80 @@ class DataAnalyticsCoordinator(
                     (prev.first + 1) to (prev.second + order.price)
                 }
             }
-            val provinceBreakdown = provAcc.entries
-                .sortedWith(
-                    when (trendMetric) {
-                        AnalyticsTrendMetric.ORDER_COUNT ->
-                            compareByDescending<Map.Entry<String, Pair<Int, Double>>> { it.value.first }
-                                .thenByDescending { it.value.second }
-                        AnalyticsTrendMetric.TOTAL_AMOUNT ->
-                            compareByDescending<Map.Entry<String, Pair<Int, Double>>> { it.value.second }
-                                .thenByDescending { it.value.first }
-                    }
+            val provinceRaw = provAcc.entries.map { (provName, pair) ->
+                val cnt = pair.first
+                val amt = pair.second
+                val avg = if (cnt > 0) amt / cnt else 0.0
+                val share = if (orderCount > 0) cnt.toFloat() / orderCount.toFloat() else 0f
+                ProvinceBreakdownItem(
+                    provinceName = provName,
+                    shortName = ChinaProvinces.shortName(provName),
+                    orderCount = cnt,
+                    totalAmount = amt,
+                    avgPrice = avg,
+                    shareFraction = share
                 )
-                .map { (provName, pair) ->
+            }
+            val provinceBreakdown = provinceRaw.sortedWith(
+                when (provinceSortMetric) {
+                    AnalyticsRankSortMetric.ORDER_COUNT ->
+                        compareByDescending<ProvinceBreakdownItem> { it.orderCount }
+                            .thenByDescending { it.totalAmount }
+                    AnalyticsRankSortMetric.TOTAL_AMOUNT ->
+                        compareByDescending<ProvinceBreakdownItem> { it.totalAmount }
+                            .thenByDescending { it.orderCount }
+                    AnalyticsRankSortMetric.AVG_PRICE ->
+                        compareByDescending<ProvinceBreakdownItem> { it.avgPrice }
+                            .thenByDescending { it.orderCount }
+                }
+            )
+
+            // Top 30 Sender / Receiver ranking grouped by (name, normalizedOrderProvince)
+            val partyAcc = HashMap<Pair<String, String>, Pair<Int, Double>>()
+            for (order in filtered) {
+                val rawName = when (partyRole) {
+                    AnalyticsPartyRole.SENDER -> order.senderName
+                    AnalyticsPartyRole.RECEIVER -> order.receiverName
+                }.trim()
+                if (rawName.isBlank() || rawName == "-") continue
+                val normProv = ChinaProvinces.normalize(order.province)
+                val key = rawName to normProv
+                val prev = partyAcc[key]
+                partyAcc[key] = if (prev == null) {
+                    1 to order.price
+                } else {
+                    (prev.first + 1) to (prev.second + order.price)
+                }
+            }
+            val partyRanking = partyAcc.entries
+                .map { (key, pair) ->
                     val cnt = pair.first
                     val amt = pair.second
-                    val share = when (trendMetric) {
-                        AnalyticsTrendMetric.ORDER_COUNT ->
-                            if (orderCount > 0) cnt.toFloat() / orderCount.toFloat() else 0f
-                        AnalyticsTrendMetric.TOTAL_AMOUNT ->
-                            if (totalAmount > 0.0) (amt / totalAmount).toFloat() else 0f
-                    }
-                    ProvinceBreakdownItem(
-                        provinceName = provName,
-                        shortName = ChinaProvinces.shortName(provName),
+                    PartyRankingItem(
+                        name = key.first,
+                        provinceName = key.second,
+                        provinceShortName = ChinaProvinces.shortName(key.second),
                         orderCount = cnt,
                         totalAmount = amt,
-                        avgPrice = if (cnt > 0) amt / cnt else 0.0,
-                        shareFraction = share
+                        avgPrice = if (cnt > 0) amt / cnt else 0.0
                     )
                 }
+                .sortedWith(
+                    when (partySortMetric) {
+                        AnalyticsRankSortMetric.ORDER_COUNT ->
+                            compareByDescending<PartyRankingItem> { it.orderCount }
+                                .thenByDescending { it.totalAmount }
+                        AnalyticsRankSortMetric.TOTAL_AMOUNT ->
+                            compareByDescending<PartyRankingItem> { it.totalAmount }
+                                .thenByDescending { it.orderCount }
+                        AnalyticsRankSortMetric.AVG_PRICE ->
+                            compareByDescending<PartyRankingItem> { it.avgPrice }
+                                .thenByDescending { it.orderCount }
+                    }
+                )
+                .take(TOP_PARTY_LIMIT)
 
-            // Trend buckets: Hourly when span <= 36h, Daily when <= 45d, Monthly when > 45d
-            val (buckets, isHourly) = buildTrendBuckets(filtered, range)
+            val (buckets, granularity) = buildTrendBuckets(filtered, range)
 
             val summary = AnalyticsSummary(
                 orderCount = orderCount,
@@ -414,9 +492,11 @@ class DataAnalyticsCoordinator(
             return ComputedAnalytics(
                 summary = summary,
                 trendBuckets = buckets,
-                isHourlyTrend = isHourly,
+                trendGranularity = granularity,
                 statusBreakdown = statusBreakdown,
                 provinceBreakdown = provinceBreakdown,
+                partyRanking = partyRanking,
+                totalDistinctPartyCount = partyAcc.size,
                 provinceCountsInPeriod = provinceCountsMap
             )
         }
@@ -424,7 +504,7 @@ class DataAnalyticsCoordinator(
         private fun buildTrendBuckets(
             orders: List<OrderItem>,
             range: AnalyticsTimeRange
-        ): Pair<List<TrendBucket>, Boolean> {
+        ): Pair<List<TrendBucket>, AnalyticsTrendGranularity> {
             val spanMs = range.spanMs
             val useHourly = spanMs <= 36L * HOUR_MS
             val useMonthly = !useHourly && spanMs > 45L * DAY_MS
@@ -469,7 +549,7 @@ class DataAnalyticsCoordinator(
                     cal.add(Calendar.HOUR_OF_DAY, 1)
                     guard++
                 }
-                return result to true
+                return result to AnalyticsTrendGranularity.HOURLY
             }
 
             if (useMonthly) {
@@ -510,10 +590,9 @@ class DataAnalyticsCoordinator(
                     cal.add(Calendar.MONTH, 1)
                     guard++
                 }
-                return result to false
+                return result to AnalyticsTrendGranularity.MONTHLY
             }
 
-            // Daily buckets (most common: 近3天, 近7天, 近30天, 本月, or custom <= 45d)
             val keyFmt = SimpleDateFormat("yyyy-MM-dd", Locale.CHINA)
             val axisFmt = SimpleDateFormat("MM-dd", Locale.CHINA)
             val acc = HashMap<String, Pair<Int, Double>>()
@@ -551,7 +630,7 @@ class DataAnalyticsCoordinator(
                 cal.add(Calendar.DAY_OF_MONTH, 1)
                 guard++
             }
-            return result to false
+            return result to AnalyticsTrendGranularity.DAILY
         }
     }
 }

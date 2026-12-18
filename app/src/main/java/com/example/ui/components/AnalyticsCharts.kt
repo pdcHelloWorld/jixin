@@ -37,19 +37,26 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.model.AnalyticsRankSortMetric
 import com.example.model.AnalyticsRegionFilter
 import com.example.model.AnalyticsSummary
 import com.example.model.AnalyticsTimeRange
+import com.example.model.AnalyticsTrendGranularity
 import com.example.model.AnalyticsTrendMetric
 import com.example.model.ProvinceBreakdownItem
 import com.example.model.StatusBreakdownItem
@@ -286,13 +293,13 @@ private fun HeroMetricCell(
 }
 
 /**
- * Interactive vertical bar trend chart (hourly for <=36h, daily for <=45d, monthly for >45d).
- * Tapping any column highlights it and shows exact order count, total price, and average price.
+ * Interactive combo Bar + Overlaid Smooth Trend Line chart with direct above-bar value labels.
+ * Automatically adapts granularity (按小时 / 按日 / 按月) and prevents label collision on dense spans.
  */
 @Composable
 fun AnalyticsTrendChartCard(
     buckets: List<TrendBucket>,
-    isHourly: Boolean,
+    granularity: AnalyticsTrendGranularity,
     metric: AnalyticsTrendMetric,
     selectedIndex: Int?,
     onSelectMetric: (AnalyticsTrendMetric) -> Unit,
@@ -302,7 +309,12 @@ fun AnalyticsTrendChartCard(
     val extColors = LocalYouxinColors.current
     val primaryColor = MaterialTheme.colorScheme.primary
     val accentColor = MaterialTheme.colorScheme.secondary
+    val surfaceColor = MaterialTheme.colorScheme.surface
+    val onSurfaceColor = MaterialTheme.colorScheme.onSurface
+    val mutedColor = extColors.mutedText
     val gridColor = extColors.cardBorder
+    val trendLineColor = Color(0xFFF59E0B) // Warm amber gold contrasts cleanly on both blue & emerald bars
+    val textMeasurer = rememberTextMeasurer()
 
     val activeValues = remember(buckets, metric) {
         buckets.map { b ->
@@ -316,9 +328,26 @@ fun AnalyticsTrendChartCard(
     val inspectedIndex = selectedIndex?.takeIf { it in buckets.indices } ?: peakIndex
     val inspectedBucket = inspectedIndex?.let { buckets.getOrNull(it) }
 
+    val labelStyle = remember(onSurfaceColor) {
+        TextStyle(
+            fontFamily = MonoCodeFontFamily,
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = onSurfaceColor
+        )
+    }
+    val selectedLabelStyle = remember(trendLineColor) {
+        TextStyle(
+            fontFamily = MonoCodeFontFamily,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            color = trendLineColor
+        )
+    }
+
     Surface(
         shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface,
+        color = surfaceColor,
         border = BorderStroke(1.dp, extColors.cardBorder),
         modifier = modifier
             .fillMaxWidth()
@@ -334,7 +363,7 @@ fun AnalyticsTrendChartCard(
                     Text(
                         text = "趋势走势",
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = onSurfaceColor
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Surface(
@@ -342,7 +371,7 @@ fun AnalyticsTrendChartCard(
                         color = extColors.routeSurface
                     ) {
                         Text(
-                            text = if (isHourly) "按小时" else "按日期",
+                            text = granularity.label,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
@@ -401,10 +430,10 @@ fun AnalyticsTrendChartCard(
                                 fontFamily = MonoCodeFontFamily,
                                 fontWeight = FontWeight.SemiBold
                             ),
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = onSurfaceColor
                         )
                         Text(
-                            text = "${inspectedBucket.orderCount}单 · ${TimeFilterUtils.formatMoney(inspectedBucket.totalAmount)} · 均价${TimeFilterUtils.formatMoney(inspectedBucket.avgPrice)}",
+                            text = "${inspectedBucket.orderCount}单 · ${TimeFilterUtils.formatMoney(inspectedBucket.totalAmount)} · 均${TimeFilterUtils.formatMoney(inspectedBucket.avgPrice)}",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = FontWeight.SemiBold,
                                 fontFeatureSettings = "tnum"
@@ -417,52 +446,69 @@ fun AnalyticsTrendChartCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             if (buckets.isEmpty()) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(140.dp)
+                        .height(160.dp)
                 ) {
                     Text(
                         text = "当前范围内暂无趋势数据",
                         style = MaterialTheme.typography.bodySmall,
-                        color = extColors.mutedText
+                        color = mutedColor
                     )
                 }
             } else {
-                // Y-axis reference header
+                // Legend & peak reference row
+                val barColor = if (metric == AnalyticsTrendMetric.ORDER_COUNT) primaryColor else accentColor
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 10.dp, height = 6.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(barColor.copy(alpha = 0.72f))
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (metric == AnalyticsTrendMetric.ORDER_COUNT) "单量柱" else "金额柱",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = mutedColor
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(width = 12.dp, height = 2.5.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(trendLineColor)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "走势折线",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = mutedColor
+                        )
+                    }
                     Text(
-                        text = if (metric == AnalyticsTrendMetric.ORDER_COUNT) {
-                            "最高 ${maxVal.roundToInt()} 单"
-                        } else {
-                            "最高 ${formatCompactMoney(maxVal)}"
-                        },
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = MonoCodeFontFamily,
-                            fontSize = 10.sp
-                        ),
-                        color = extColors.mutedText
-                    )
-                    Text(
-                        text = "点按柱状可查看明细",
+                        text = "点按柱状查明细",
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                        color = extColors.mutedText
+                        color = mutedColor
                     )
                 }
 
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(4.dp))
 
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(156.dp)
+                        .height(190.dp)
                 ) {
                     Canvas(
                         modifier = Modifier
@@ -476,8 +522,8 @@ fun AnalyticsTrendChartCard(
                                 }
                             }
                     ) {
-                        val chartTop = 8.dp.toPx()
-                        val chartBottom = size.height - 6.dp.toPx()
+                        val chartTop = 26.dp.toPx() // Generous headroom for above-bar value labels
+                        val chartBottom = size.height - 8.dp.toPx()
                         val chartHeight = (chartBottom - chartTop).coerceAtLeast(1f)
                         val dashEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
 
@@ -495,9 +541,11 @@ fun AnalyticsTrendChartCard(
 
                         val count = buckets.size
                         val slotWidth = size.width / count.toFloat()
-                        val barWidth = (slotWidth * 0.56f).coerceIn(4.dp.toPx(), 26.dp.toPx())
-                        val barCorner = (barWidth / 3f).coerceAtMost(6.dp.toPx())
-                        val activeFill = if (metric == AnalyticsTrendMetric.ORDER_COUNT) primaryColor else accentColor
+                        val barWidth = (slotWidth * 0.54f).coerceIn(4.dp.toPx(), 28.dp.toPx())
+                        val barCorner = (barWidth / 3.2f).coerceAtMost(6.dp.toPx())
+
+                        // Compute bar top-center coordinates for both bars & overlaid trend line
+                        val nodePoints = ArrayList<Offset>(count)
 
                         for (i in 0 until count) {
                             val value = activeValues[i]
@@ -508,37 +556,157 @@ fun AnalyticsTrendChartCard(
                                 0f
                             }
                             val centerX = slotWidth * (i + 0.5f)
-                            val isSelected = i == inspectedIndex
+                            val topY = chartBottom - barHeight
+                            nodePoints.add(Offset(centerX, topY))
 
+                            val isSelected = i == inspectedIndex
                             if (isSelected) {
                                 drawRect(
-                                    color = activeFill.copy(alpha = 0.09f),
-                                    topLeft = Offset(slotWidth * i, chartTop),
-                                    size = Size(slotWidth, chartHeight)
+                                    color = barColor.copy(alpha = 0.08f),
+                                    topLeft = Offset(slotWidth * i, chartTop - 4.dp.toPx()),
+                                    size = Size(slotWidth, chartHeight + 4.dp.toPx())
                                 )
                             }
 
                             if (barHeight > 0f) {
+                                val barBrush = Brush.verticalGradient(
+                                    colors = if (isSelected) {
+                                        listOf(barColor, barColor.copy(alpha = 0.65f))
+                                    } else {
+                                        listOf(barColor.copy(alpha = 0.62f), barColor.copy(alpha = 0.28f))
+                                    },
+                                    startY = topY,
+                                    endY = chartBottom
+                                )
                                 drawRoundRect(
-                                    color = if (isSelected) activeFill else activeFill.copy(alpha = 0.45f),
-                                    topLeft = Offset(centerX - barWidth / 2f, chartBottom - barHeight),
+                                    brush = barBrush,
+                                    topLeft = Offset(centerX - barWidth / 2f, topY),
                                     size = Size(barWidth, barHeight),
                                     cornerRadius = CornerRadius(barCorner, barCorner)
                                 )
                             }
                         }
+
+                        // Overlaid Smooth Cubic Bezier Trend Line
+                        if (nodePoints.size >= 2) {
+                            val linePath = Path().apply {
+                                moveTo(nodePoints[0].x, nodePoints[0].y)
+                                for (i in 1 until nodePoints.size) {
+                                    val prev = nodePoints[i - 1]
+                                    val cur = nodePoints[i]
+                                    val midX = (prev.x + cur.x) / 2f
+                                    cubicTo(midX, prev.y, midX, cur.y, cur.x, cur.y)
+                                }
+                            }
+                            drawPath(
+                                path = linePath,
+                                color = trendLineColor,
+                                style = Stroke(
+                                    width = 2.2.dp.toPx(),
+                                    cap = StrokeCap.Round,
+                                    join = StrokeJoin.Round
+                                )
+                            )
+                        }
+
+                        // Draw nodes on the trend line (compact for dense spans, bold ring on inspected node)
+                        val showAllDots = count <= 16
+                        val dotRadius = if (count <= 12) 3.4.dp.toPx() else 2.2.dp.toPx()
+                        for (i in 0 until count) {
+                            val pt = nodePoints[i]
+                            val isSelected = i == inspectedIndex
+                            if (isSelected) {
+                                drawCircle(
+                                    color = trendLineColor.copy(alpha = 0.25f),
+                                    radius = 7.5.dp.toPx(),
+                                    center = pt
+                                )
+                                drawCircle(
+                                    color = surfaceColor,
+                                    radius = 4.6.dp.toPx(),
+                                    center = pt
+                                )
+                                drawCircle(
+                                    color = trendLineColor,
+                                    radius = 4.6.dp.toPx(),
+                                    center = pt,
+                                    style = Stroke(width = 2.2.dp.toPx())
+                                )
+                            } else if (showAllDots && activeValues[i] > 0.0) {
+                                drawCircle(
+                                    color = surfaceColor,
+                                    radius = dotRadius,
+                                    center = pt
+                                )
+                                drawCircle(
+                                    color = trendLineColor,
+                                    radius = dotRadius,
+                                    center = pt,
+                                    style = Stroke(width = 1.6.dp.toPx())
+                                )
+                            }
+                        }
+
+                        // Draw value labels directly above each bar with collision guard
+                        val minGapPx = 3.dp.toPx()
+                        val labelMarginAboveDot = 7.dp.toPx()
+                        val compactDigits = count > 8
+
+                        // Pre-reserve inspected label X-span so it is always rendered cleanly
+                        var inspectedRectLeft = Float.POSITIVE_INFINITY
+                        var inspectedRectRight = Float.NEGATIVE_INFINITY
+                        if (inspectedIndex != null && inspectedIndex in 0 until count && activeValues[inspectedIndex] > 0.0) {
+                            val text = formatBarTopLabel(activeValues[inspectedIndex], metric, compact = compactDigits)
+                            val layout = textMeasurer.measure(text, style = selectedLabelStyle)
+                            val pt = nodePoints[inspectedIndex]
+                            val drawX = (pt.x - layout.size.width / 2f)
+                                .coerceIn(0f, (size.width - layout.size.width).coerceAtLeast(0f))
+                            val drawY = (pt.y - layout.size.height - labelMarginAboveDot - 2.dp.toPx())
+                                .coerceAtLeast(0f)
+                            inspectedRectLeft = drawX - minGapPx
+                            inspectedRectRight = drawX + layout.size.width + minGapPx
+                            drawText(
+                                textLayoutResult = layout,
+                                topLeft = Offset(drawX, drawY)
+                            )
+                        }
+
+                        var lastDrawnRight = Float.NEGATIVE_INFINITY
+                        for (i in 0 until count) {
+                            if (i == inspectedIndex) continue
+                            val v = activeValues[i]
+                            if (v <= 0.0) continue
+                            val text = formatBarTopLabel(v, metric, compact = compactDigits)
+                            val layout = textMeasurer.measure(text, style = labelStyle)
+                            val pt = nodePoints[i]
+                            val drawX = (pt.x - layout.size.width / 2f)
+                                .coerceIn(0f, (size.width - layout.size.width).coerceAtLeast(0f))
+                            val rightX = drawX + layout.size.width
+
+                            // Skip only if colliding horizontally with previous drawn label or inspected label
+                            if (drawX < lastDrawnRight + minGapPx) continue
+                            if (rightX > inspectedRectLeft && drawX < inspectedRectRight) continue
+
+                            val drawY = (pt.y - layout.size.height - labelMarginAboveDot)
+                                .coerceAtLeast(0f)
+                            drawText(
+                                textLayoutResult = layout,
+                                topLeft = Offset(drawX, drawY)
+                            )
+                            lastDrawnRight = rightX
+                        }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(4.dp))
 
-                // Cleanly thinned X-axis labels (max 5 evenly spaced labels so text never collides)
+                // Cleanly spaced X-axis labels (all labels if <=7, otherwise max 6 evenly spaced)
                 val labelIndices = remember(buckets.size) {
                     when {
                         buckets.isEmpty() -> emptyList()
-                        buckets.size <= 5 -> buckets.indices.toList()
+                        buckets.size <= 7 -> buckets.indices.toList()
                         else -> {
-                            val step = ceil((buckets.size - 1).toDouble() / 4.0).toInt().coerceAtLeast(1)
+                            val step = ceil((buckets.size - 1).toDouble() / 5.0).toInt().coerceAtLeast(1)
                             val list = mutableListOf<Int>()
                             var idx = 0
                             while (idx < buckets.lastIndex) {
@@ -563,10 +731,26 @@ fun AnalyticsTrendChartCard(
                                 fontFamily = MonoCodeFontFamily,
                                 fontSize = 10.sp
                             ),
-                            color = if (idx == inspectedIndex) primaryColor else extColors.mutedText
+                            color = if (idx == inspectedIndex) primaryColor else mutedColor
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+private fun formatBarTopLabel(value: Double, metric: AnalyticsTrendMetric, compact: Boolean): String {
+    return when (metric) {
+        AnalyticsTrendMetric.ORDER_COUNT -> {
+            val n = value.roundToInt()
+            if (n >= 10_000) String.format(Locale.CHINA, "%.1fw", n / 10_000.0) else "$n"
+        }
+        AnalyticsTrendMetric.TOTAL_AMOUNT -> {
+            when {
+                value >= 10_000.0 -> String.format(Locale.CHINA, "¥%.1f万", value / 10_000.0)
+                compact && value >= 1_000.0 -> String.format(Locale.CHINA, "¥%.1fk", value / 1_000.0)
+                else -> "¥${value.roundToInt()}"
             }
         }
     }
@@ -627,7 +811,6 @@ fun AnalyticsStatusDonutCard(
             } else {
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // Donut ring + right-side quick highlights
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
@@ -645,7 +828,6 @@ fun AnalyticsStatusDonutCard(
                             )
                             val arcSize = Size(diameter, diameter)
 
-                            // Subtle track
                             drawArc(
                                 color = extColors.routeSurface,
                                 startAngle = 0f,
@@ -758,7 +940,6 @@ fun AnalyticsStatusDonutCard(
                 HorizontalDivider(color = extColors.cardBorder, thickness = 0.7.dp)
                 Spacer(modifier = Modifier.height(8.dp))
 
-                // Detailed rows per status (count, total price, avg price)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items.forEachIndexed { idx, item ->
                         val color = statusColorFor(item.statusName, idx, palette)
@@ -827,14 +1008,15 @@ fun AnalyticsStatusDonutCard(
 }
 
 /**
- * Horizontal ranked bar chart of provinces. Tapping any province drills down into that province
- * for immediate single-province inspection and comparison.
+ * Horizontal ranked bar chart of provinces supporting 3-way sorting (订单数 / 合计总价 / 均价).
+ * Tapping any province drills down into that province for immediate comparison.
  */
 @Composable
 fun AnalyticsProvinceRankCard(
     items: List<ProvinceBreakdownItem>,
     region: AnalyticsRegionFilter,
-    metric: AnalyticsTrendMetric,
+    sortMetric: AnalyticsRankSortMetric,
+    onSelectSortMetric: (AnalyticsRankSortMetric) -> Unit,
     onDrillDownProvince: (String) -> Unit,
     onResetRegionToAll: () -> Unit,
     modifier: Modifier = Modifier
@@ -845,9 +1027,13 @@ fun AnalyticsProvinceRankCard(
     var expanded by remember(region, items.size) { mutableStateOf(false) }
 
     val displayItems = if (expanded) items else items.take(8)
-    val topMetricValue = remember(items, metric) {
-        items.maxOfOrNull {
-            if (metric == AnalyticsTrendMetric.ORDER_COUNT) it.orderCount.toDouble() else it.totalAmount
+    val topMetricValue = remember(items, sortMetric) {
+        items.maxOfOrNull { item ->
+            when (sortMetric) {
+                AnalyticsRankSortMetric.ORDER_COUNT -> item.orderCount.toDouble()
+                AnalyticsRankSortMetric.TOTAL_AMOUNT -> item.totalAmount
+                AnalyticsRankSortMetric.AVG_PRICE -> item.avgPrice
+            }
         }?.coerceAtLeast(1.0) ?: 1.0
     }
 
@@ -892,6 +1078,15 @@ fun AnalyticsProvinceRankCard(
                 }
             }
 
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // 3-way sort selector: 订单数 / 合计总价 / 均价
+            RankSortMetricToggleBar(
+                selected = sortMetric,
+                onSelect = onSelectSortMetric,
+                testTagPrefix = "province_sort"
+            )
+
             if (items.isEmpty()) {
                 Spacer(modifier = Modifier.height(12.dp))
                 Text(
@@ -908,11 +1103,12 @@ fun AnalyticsProvinceRankCard(
 
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     displayItems.forEachIndexed { idx, item ->
-                        val ratio = ((if (metric == AnalyticsTrendMetric.ORDER_COUNT) {
-                            item.orderCount.toDouble()
-                        } else {
-                            item.totalAmount
-                        }) / topMetricValue).toFloat().coerceIn(0.03f, 1f)
+                        val rawVal = when (sortMetric) {
+                            AnalyticsRankSortMetric.ORDER_COUNT -> item.orderCount.toDouble()
+                            AnalyticsRankSortMetric.TOTAL_AMOUNT -> item.totalAmount
+                            AnalyticsRankSortMetric.AVG_PRICE -> item.avgPrice
+                        }
+                        val ratio = (rawVal / topMetricValue).toFloat().coerceIn(0.04f, 1f)
                         val barColor = if (item.provinceName == "广东省") primaryColor else secondaryColor
 
                         Column(
@@ -943,26 +1139,35 @@ fun AnalyticsProvinceRankCard(
                                     color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.width(66.dp)
+                                    modifier = Modifier.width(64.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = "${item.orderCount}单",
                                     style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.Bold,
+                                        fontWeight = if (sortMetric == AnalyticsRankSortMetric.ORDER_COUNT) FontWeight.Bold else FontWeight.Medium,
                                         fontFeatureSettings = "tnum"
                                     ),
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    color = if (sortMetric == AnalyticsRankSortMetric.ORDER_COUNT) primaryColor else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Spacer(modifier = Modifier.weight(1f))
                                 Text(
-                                    text = "${TimeFilterUtils.formatMoney(item.totalAmount)} · 均${TimeFilterUtils.formatMoney(item.avgPrice)}",
+                                    text = TimeFilterUtils.formatMoney(item.totalAmount),
                                     style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = if (sortMetric == AnalyticsRankSortMetric.TOTAL_AMOUNT) FontWeight.Bold else FontWeight.Normal,
                                         fontFeatureSettings = "tnum"
                                     ),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    color = if (sortMetric == AnalyticsRankSortMetric.TOTAL_AMOUNT) primaryColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = " · 均${TimeFilterUtils.formatMoney(item.avgPrice)}",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = if (sortMetric == AnalyticsRankSortMetric.AVG_PRICE) FontWeight.Bold else FontWeight.Normal,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = if (sortMetric == AnalyticsRankSortMetric.AVG_PRICE) primaryColor else extColors.mutedText,
+                                    maxLines = 1
                                 )
                             }
                             Spacer(modifier = Modifier.height(5.dp))
@@ -1005,19 +1210,66 @@ fun AnalyticsProvinceRankCard(
 }
 
 @Composable
+fun RankSortMetricToggleBar(
+    selected: AnalyticsRankSortMetric,
+    onSelect: (AnalyticsRankSortMetric) -> Unit,
+    testTagPrefix: String,
+    modifier: Modifier = Modifier
+) {
+    val extColors = LocalYouxinColors.current
+    val primaryColor = MaterialTheme.colorScheme.primary
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = extColors.routeSurface,
+        border = BorderStroke(0.5.dp, extColors.cardBorder),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            AnalyticsRankSortMetric.entries.forEach { metric ->
+                val isSelected = metric == selected
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (isSelected) primaryColor else Color.Transparent)
+                        .clickable { onSelect(metric) }
+                        .padding(vertical = 6.dp)
+                        .testTag("${testTagPrefix}_${metric.name.lowercase(Locale.ROOT)}")
+                ) {
+                    Text(
+                        text = "按${metric.label}",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                        ),
+                        color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun rememberStatusPalette(): List<Color> {
     val ext = LocalYouxinColors.current
     val primary = MaterialTheme.colorScheme.primary
     return remember(ext, primary) {
         listOf(
-            ext.shippedDot,      // Emerald
-            ext.pendingDot,      // Amber
-            ext.preparingDot,    // Sky
-            primary,             // Royal Blue
-            Color(0xFF8B5CF6),   // Violet
-            Color(0xFFEC4899),   // Rose
-            Color(0xFF14B8A6),   // Teal
-            Color(0xFF64748B)    // Slate
+            ext.shippedDot,
+            ext.pendingDot,
+            ext.preparingDot,
+            primary,
+            Color(0xFF8B5CF6),
+            Color(0xFFEC4899),
+            Color(0xFF14B8A6),
+            Color(0xFF64748B)
         )
     }
 }

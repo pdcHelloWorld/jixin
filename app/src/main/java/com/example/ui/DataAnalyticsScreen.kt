@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -63,6 +64,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.model.AnalyticsPartyRole
+import com.example.model.AnalyticsRankSortMetric
 import com.example.model.AnalyticsRegionFilter
 import com.example.model.AnalyticsScanProgress
 import com.example.model.AnalyticsTimePreset
@@ -71,6 +74,7 @@ import com.example.model.AnalyticsUiState
 import com.example.model.TimeFilterState
 import com.example.model.TimePreset
 import com.example.ui.components.AnalyticsKpiHeroCard
+import com.example.ui.components.AnalyticsPartyRankCard
 import com.example.ui.components.AnalyticsProvinceRankCard
 import com.example.ui.components.AnalyticsStatusDonutCard
 import com.example.ui.components.AnalyticsTrendChartCard
@@ -96,15 +100,26 @@ fun DataAnalyticsScreen(
     onSelectTrendMetric: (AnalyticsTrendMetric) -> Unit,
     onSelectTrendBucket: (Int?) -> Unit,
     onSelectStatusSlice: (String?) -> Unit,
-    onDrillDownProvince: (String) -> Unit
+    onSelectProvinceSortMetric: (AnalyticsRankSortMetric) -> Unit,
+    onDrillDownProvince: (String) -> Unit,
+    onSelectPartyRole: (AnalyticsPartyRole) -> Unit,
+    onSelectPartySortMetric: (AnalyticsRankSortMetric) -> Unit
 ) {
     val extColors = LocalYouxinColors.current
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val listState = rememberLazyListState()
 
     BackHandler(onBack = onBack)
 
     LaunchedEffect(Unit) {
         onEnsureLoaded()
+    }
+
+    // Ensure initial load (and cold entry) always lands cleanly at the top KPI hero card
+    LaunchedEffect(state.hasLoadedOnce) {
+        if (state.hasLoadedOnce) {
+            listState.scrollToItem(0)
+        }
     }
 
     Scaffold(
@@ -227,6 +242,7 @@ fun DataAnalyticsScreen(
 
             // Main Dashboard Content
             LazyColumn(
+                state = listState,
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier
@@ -235,6 +251,10 @@ fun DataAnalyticsScreen(
                     .widthIn(max = 720.dp)
                     .navigationBarsPadding()
             ) {
+                // Stable top anchor prevents Compose from anchoring on bottom_spacer during initial load
+                item(key = "top_anchor") {
+                    Spacer(modifier = Modifier.height(0.dp))
+                }
 
                 if (!state.errorMessage.isNullOrBlank()) {
                     item(key = "error_card") {
@@ -279,7 +299,7 @@ fun DataAnalyticsScreen(
                     item(key = "trend_chart") {
                         AnalyticsTrendChartCard(
                             buckets = state.trendBuckets,
-                            isHourly = state.isHourlyTrend,
+                            granularity = state.trendGranularity,
                             metric = state.trendMetric,
                             selectedIndex = state.selectedTrendIndex,
                             onSelectMetric = onSelectTrendMetric,
@@ -300,9 +320,21 @@ fun DataAnalyticsScreen(
                         AnalyticsProvinceRankCard(
                             items = state.provinceBreakdown,
                             region = state.selectedRegion,
-                            metric = state.trendMetric,
+                            sortMetric = state.provinceSortMetric,
+                            onSelectSortMetric = onSelectProvinceSortMetric,
                             onDrillDownProvince = onDrillDownProvince,
                             onResetRegionToAll = { onSelectRegionFilter(AnalyticsRegionFilter.All) }
+                        )
+                    }
+
+                    item(key = "party_rank") {
+                        AnalyticsPartyRankCard(
+                            items = state.partyRanking,
+                            totalDistinctCount = state.totalDistinctPartyCount,
+                            role = state.partyRole,
+                            sortMetric = state.partySortMetric,
+                            onSelectRole = onSelectPartyRole,
+                            onSelectSortMetric = onSelectPartySortMetric
                         )
                     }
                 }

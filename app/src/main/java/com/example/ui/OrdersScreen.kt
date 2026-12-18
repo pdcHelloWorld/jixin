@@ -770,7 +770,10 @@ fun OrdersScreen(
             onSelectTrendMetric = viewModel::selectAnalyticsTrendMetric,
             onSelectTrendBucket = viewModel::selectAnalyticsTrendBucket,
             onSelectStatusSlice = viewModel::selectAnalyticsStatusSlice,
-            onDrillDownProvince = viewModel::drillDownAnalyticsProvince
+            onSelectProvinceSortMetric = viewModel::selectAnalyticsProvinceSortMetric,
+            onDrillDownProvince = viewModel::drillDownAnalyticsProvince,
+            onSelectPartyRole = viewModel::selectAnalyticsPartyRole,
+            onSelectPartySortMetric = viewModel::selectAnalyticsPartySortMetric
         )
     }
     }
