@@ -115,12 +115,10 @@ jobs:
           mkdir -p dist
 
           if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
-            echo "Building signed Release APK (R8 minified) with RELEASE_KEYSTORE_BASE64 secret..."
+            echo "Building R8-minified Release APK with RELEASE_KEYSTORE_BASE64 secret..."
             echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
             export KEYSTORE_PATH="${GITHUB_WORKSPACE}/my-upload-key.jks"
-            ./gradlew :app:assembleRelease --no-daemon
-            APK_SRC=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
-            BUILD_VARIANT="Release (固定正式签名)"
+            BUILD_VARIANT="Release (R8 极致瘦身 · 正式签名)"
             SIGNING_SOURCE="GitHub Secret RELEASE_KEYSTORE_BASE64"
             KEYSTORE_FILE="$KEYSTORE_PATH"
             KEYSTORE_PASS="$STORE_PASSWORD"
@@ -144,12 +142,23 @@ jobs:
                 -dname "CN=Android Debug,O=Android,C=US"
               SIGNING_SOURCE="首次自动生成并已缓存（建议配置 DEBUG_KEYSTORE_BASE64 Secret 永久固化）"
             fi
-            ./gradlew :app:assembleDebug --no-daemon
-            APK_SRC=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
-            BUILD_VARIANT="Debug"
+
+            # Copy debug.keystore and rename alias to "upload" (exact same private key & SHA-256 certificate)
+            # so :app:assembleRelease applies full R8 shrinking while remaining 100% overwrite-install compatible.
+            cp debug.keystore ci-release.jks
+            keytool -changealias -keystore ci-release.jks -storepass android \
+              -alias androiddebugkey -destalias upload -keypass android
+            export KEYSTORE_PATH="${GITHUB_WORKSPACE}/ci-release.jks"
+            export STORE_PASSWORD="android"
+            export KEY_PASSWORD="android"
+            BUILD_VARIANT="Release (R8 极致瘦身 · 统一兼容签名)"
             KEYSTORE_FILE="debug.keystore"
             KEYSTORE_PASS="android"
           fi
+
+          ./gradlew :app:assembleRelease --no-daemon
+          APK_SRC=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          rm -f ci-release.jks
 
           if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then
             echo "APK build output not found!"
@@ -159,10 +168,12 @@ jobs:
           CERT_SHA256=$(keytool -list -v -keystore "$KEYSTORE_FILE" -storepass "$KEYSTORE_PASS" 2>/dev/null | grep -m1 'SHA256:' | sed 's/.*SHA256:[[:space:]]*//')
           APK_OUT="dist/youxin-orders-${TAG}.apk"
           cp "$APK_SRC" "$APK_OUT"
+          APK_SIZE_HUMAN=$(du -h "$APK_OUT" | cut -f1)
 
           {
             echo "### 构建与签名信息"
             echo "- 版本标签：\`${TAG}\`"
+            echo "- 安装包大小：**${APK_SIZE_HUMAN}**"
             echo "- 构建类型：${BUILD_VARIANT}"
             echo "- 签名来源：${SIGNING_SOURCE}"
             echo "- 签名 SHA-256：\`${CERT_SHA256:-unknown}\`"

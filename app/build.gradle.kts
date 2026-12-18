@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.youxinorders.gdqmvp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 2
-    versionName = "1.1.0"
+    versionCode = 3
+    versionName = "1.1.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -45,6 +45,9 @@ android {
       isCrunchPngs = true
       isMinifyEnabled = true
       isShrinkResources = true
+      ndk {
+        abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+      }
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
@@ -65,17 +68,23 @@ android {
         "META-INF/AL2.0",
         "META-INF/LGPL2.1",
         "META-INF/LICENSE*",
+        "META-INF/**/LICENSE*",
         "META-INF/NOTICE*",
+        "META-INF/**/NOTICE*",
         "META-INF/DEPENDENCIES",
         "META-INF/INDEX.LIST",
         "META-INF/*.txt",
+        "META-INF/**/*.txt",
         "META-INF/CHANGES",
         "META-INF/README*",
         "META-INF/com.android.tools/**",
         "META-INF/*.version",
+        "kotlin/*.kotlin_builtins",
         "kotlin/**/*.kotlin_builtins",
+        "**/*.kotlin_metadata",
         "kotlin-tooling-metadata.json",
         "okhttp3/internal/publicsuffix/NOTICE",
+        "okhttp3/internal/publicsuffix/publicsuffixes.gz",
         "DebugProbesKt.bin"
       )
     }
