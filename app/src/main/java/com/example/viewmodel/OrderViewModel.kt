@@ -156,6 +156,8 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
     val batchUiState: StateFlow<BatchTrackingUiState> = batchCoordinator.uiState
 
     private var activeFetchJob: Job? = null
+    private var activeFetchGeneration: Long = 0L
+    private var loginJob: Job? = null
     private var prefetchJob: Job? = null
     private var silentAuthTimeoutJob: Job? = null
     private var logisticsJob: Job? = null
@@ -214,6 +216,7 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onAppForegrounded() {
+        repository.evictStaleConnections()
         val state = _uiState.value
         if (state.authStatus != AuthStatus.AUTHENTICATED) return
         if (state.isLoading || state.isRefreshing) return
@@ -378,9 +381,12 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectTab(tab: OrderTab) {
         if (_uiState.value.selectedTab == tab) return
+        activeFetchGeneration++
         activeFetchJob?.cancel()
         prefetchJob?.cancel()
         logisticsSearchJob?.cancel()
+        val hasFreshCache = repository.getCachedOrders(tab) != null
+        val willFetch = !hasFreshCache || _uiState.value.rawOrdersByTab[tab] == null
         _uiState.update { state ->
             val raw = state.rawOrdersByTab[tab]
             val filter = state.timeFiltersByTab[tab] ?: TimeFilterState()
@@ -397,13 +403,16 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                 selectedTab = tab,
                 filteredOrders = filtered,
                 totalFilteredAmount = filtered.sumOf { it.price },
+                // Crucial: clear loading/refreshing flags when switching to a cached tab while a previous fetch was running
+                isLoading = if (willFetch) state.isLoading else false,
+                isRefreshing = if (willFetch) state.isRefreshing else false,
+                scanProgress = if (willFetch) state.scanProgress else ScanProgress(),
                 isSearchingLogistics = false,
                 logisticsSearchStatus = "",
                 errorMessage = null
             )
         }
-        val hasFreshCache = repository.getCachedOrders(tab) != null
-        if (!hasFreshCache || _uiState.value.rawOrdersByTab[tab] == null) {
+        if (willFetch) {
             loadOrdersForTab(tab, forceRefresh = false)
         } else {
             val state = _uiState.value
@@ -516,6 +525,7 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshCurrentTab() {
+        repository.evictStaleConnections()
         val currentTab = _uiState.value.selectedTab
         if (_uiState.value.authStatus == AuthStatus.NEEDS_MANUAL_LOGIN) {
             startAutoLogin()
@@ -1084,7 +1094,9 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun startAutoLogin() {
+        activeFetchGeneration++
         activeFetchJob?.cancel()
+        loginJob?.cancel()
         prefetchJob?.cancel()
         silentAuthTimeoutJob?.cancel()
         _uiState.update { state ->
@@ -1097,7 +1109,7 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                 scanProgress = ScanProgress(statusText = "正在自动登录寄信后台…")
             )
         }
-        viewModelScope.launch {
+        loginJob = viewModelScope.launch {
             val direct = repository.attemptDirectLogin()
             if (direct != null) {
                 _uiState.update {
@@ -1137,7 +1149,9 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
         forceRefresh: Boolean,
         fromPullToRefresh: Boolean = false
     ) {
+        val generation = ++activeFetchGeneration
         activeFetchJob?.cancel()
+        prefetchJob?.cancel()
         activeFetchJob = viewModelScope.launch {
             val activeProvince = _uiState.value.selectedProvinceScope
             val scopeLabel = if (activeProvince == ProvinceScope.GUANGDONG) "广东省" else "非广东省"
@@ -1156,11 +1170,12 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                     activeProvinceScope = activeProvince,
                     forceRefresh = forceRefresh,
                     onProgress = { progress ->
-                        if (_uiState.value.selectedTab == tab) {
+                        if (activeFetchGeneration == generation && _uiState.value.selectedTab == tab) {
                             _uiState.update { it.copy(scanProgress = progress) }
                         }
                     }
                 )
+                if (activeFetchGeneration != generation) return@launch
                 val cachedLogistics = repository.getCachedLogisticsSnapshot()
                 _uiState.update { state ->
                     val updatedRaw = state.rawOrdersByTab + (tab to cached.orders)
@@ -1180,6 +1195,7 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                         authStatus = AuthStatus.AUTHENTICATED,
                         isLoading = false,
                         isRefreshing = false,
+                        scanProgress = ScanProgress(),
                         resolvedLogisticsByOrderId = mergedLogistics,
                         rawOrdersByTab = updatedRaw,
                         lastSyncMsByTab = updatedSync,
@@ -1196,14 +1212,17 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: CancellationException) {
                 throw e
             } catch (_: AuthExpiredException) {
+                if (activeFetchGeneration != generation) return@launch
                 repository.clearAuthToken()
                 startAutoLogin()
             } catch (e: Exception) {
+                if (activeFetchGeneration != generation) return@launch
                 _uiState.update { state ->
                     val hasWarmData = state.rawOrdersByTab[tab] != null
                     state.copy(
                         isLoading = false,
                         isRefreshing = false,
+                        scanProgress = ScanProgress(),
                         errorMessage = if (hasWarmData) null else (e.message ?: "订单数据加载失败，请检查网络后重试")
                     )
                 }
