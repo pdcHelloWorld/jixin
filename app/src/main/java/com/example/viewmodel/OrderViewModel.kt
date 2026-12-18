@@ -11,6 +11,10 @@ import com.example.data.OrderJsonParser
 import com.example.data.OrderRepository
 import com.example.data.OrderSnapshotCache
 import com.example.data.SessionStore
+import com.example.model.AnalyticsRegionFilter
+import com.example.model.AnalyticsTimePreset
+import com.example.model.AnalyticsTrendMetric
+import com.example.model.AnalyticsUiState
 import com.example.model.AppUpdateState
 import com.example.model.AuthStatus
 import com.example.model.BatchQueryOutcome
@@ -155,6 +159,18 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
     )
     val batchUiState: StateFlow<BatchTrackingUiState> = batchCoordinator.uiState
 
+    private val analyticsCoordinator = DataAnalyticsCoordinator(
+        repository = repository,
+        scope = viewModelScope,
+        onAuthExpired = {
+            viewModelScope.launch {
+                repository.clearAuthToken()
+                startAutoLogin()
+            }
+        }
+    )
+    val analyticsUiState: StateFlow<AnalyticsUiState> = analyticsCoordinator.uiState
+
     private var activeFetchJob: Job? = null
     private var activeFetchGeneration: Long = 0L
     private var loginJob: Job? = null
@@ -277,6 +293,37 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
     fun querySingleBatchItem(itemId: String) = batchCoordinator.querySingleItem(itemId)
 
     fun pauseBatchQuery() = batchCoordinator.pauseBatchQuery()
+
+    fun ensureAnalyticsLoaded() = analyticsCoordinator.ensureLoaded()
+
+    fun reloadAnalytics() = analyticsCoordinator.reloadCurrentRange()
+
+    fun selectAnalyticsTimePreset(preset: AnalyticsTimePreset) =
+        analyticsCoordinator.selectTimePreset(preset)
+
+    fun applyAnalyticsCustomTimeRange(startMs: Long?, endMs: Long?) =
+        analyticsCoordinator.applyCustomTimeRange(startMs, endMs)
+
+    fun dismissAnalyticsCustomTimeSheet() = analyticsCoordinator.dismissCustomTimeSheet()
+
+    fun selectAnalyticsRegionFilter(filter: AnalyticsRegionFilter) =
+        analyticsCoordinator.selectRegionFilter(filter)
+
+    fun openAnalyticsProvincePicker() = analyticsCoordinator.openProvincePicker()
+
+    fun dismissAnalyticsProvincePicker() = analyticsCoordinator.dismissProvincePicker()
+
+    fun selectAnalyticsTrendMetric(metric: AnalyticsTrendMetric) =
+        analyticsCoordinator.setTrendMetric(metric)
+
+    fun selectAnalyticsTrendBucket(index: Int?) =
+        analyticsCoordinator.selectTrendBucket(index)
+
+    fun selectAnalyticsStatusSlice(statusName: String?) =
+        analyticsCoordinator.selectStatusSlice(statusName)
+
+    fun drillDownAnalyticsProvince(provinceName: String) =
+        analyticsCoordinator.drillDownProvince(provinceName)
 
     fun onSilentEngineProgress(nonce: Int, message: String) {
         val active = _uiState.value.activeSilentEngineRequest ?: return
@@ -605,6 +652,7 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             prefetchJob?.cancel()
             batchCoordinator.pauseBatchQuery()
+            analyticsCoordinator.resetOnAccountSwitch()
             sharedTraceCache.clear()
             repository.saveCredentials(account, password)
             _uiState.update {

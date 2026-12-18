@@ -1,66 +1,43 @@
 package com.example.ui.components
 
-import android.content.Intent
-import android.net.Uri
-import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -75,291 +52,52 @@ import com.example.ui.theme.LocalYouxinColors
 import com.example.ui.theme.MonoCodeFontFamily
 import kotlin.math.roundToInt
 
-/**
- * Unified top-right Settings modal bottom sheet consolidating:
- * 1. App Version & GitHub Releases Update (in-app download progress + system APK installer)
- * 2. China Post Logistics Tracking Phone Tail Setting
- * 3. Backend Admin Account Management
- */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AppSettingsSheet(
-    account: String,
-    password: String,
+fun SettingsAuthStatusChip(
     authStatus: AuthStatus,
-    trackingPhoneTail: String,
-    appUpdateState: AppUpdateState,
-    preferUpdateMirror: Boolean,
-    onSavePhoneTail: (String) -> Unit,
-    onTogglePreferMirror: (Boolean) -> Unit,
-    onCheckUpdate: () -> Unit,
-    onDownloadUpdate: (GitHubReleaseInfo) -> Unit,
-    onCancelDownload: () -> Unit,
-    onInstallUpdate: () -> AppUpdateManager.InstallLaunchStatus,
-    onOpenUnknownSourcesSettings: () -> Unit,
-    onSaveAndRelogin: (account: String, password: String) -> Unit,
-    onOpenWebLogin: () -> Unit,
-    onDismiss: () -> Unit
+    onDarkHeader: Boolean = false
 ) {
     val extColors = LocalYouxinColors.current
-    val context = LocalContext.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
-    var phoneTailDraft by remember(trackingPhoneTail) { mutableStateOf(trackingPhoneTail) }
-    var tailSavedBanner by remember { mutableStateOf(false) }
-
-    var accountDraft by remember(account) { mutableStateOf(account) }
-    var passwordDraft by remember(password) { mutableStateOf(password) }
-    var showPassword by remember { mutableStateOf(false) }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        containerColor = MaterialTheme.colorScheme.surface
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            // Sheet Header
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = stringResource(R.string.title_app_settings),
-                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                AuthStatusChip(authStatus = authStatus)
-            }
-
-            // Section 1: App Version & GitHub Releases Auto-Update
-            SettingsSectionCard(
-                icon = Icons.Rounded.Info,
-                title = stringResource(R.string.settings_section_update),
-                trailingBadge = "v${BuildConfig.VERSION_NAME}"
-            ) {
-                VersionAndUpdateSectionContent(
-                    appUpdateState = appUpdateState,
-                    preferUpdateMirror = preferUpdateMirror,
-                    onTogglePreferMirror = onTogglePreferMirror,
-                    onCheckUpdate = onCheckUpdate,
-                    onDownloadUpdate = onDownloadUpdate,
-                    onCancelDownload = onCancelDownload,
-                    onInstallUpdate = {
-                        val status = onInstallUpdate()
-                        if (status == AppUpdateManager.InstallLaunchStatus.NEEDS_UNKNOWN_SOURCES_PERMISSION) {
-                            onOpenUnknownSourcesSettings()
-                        }
-                    },
-                    onOpenUnknownSourcesSettings = onOpenUnknownSourcesSettings,
-                    onOpenReleasePage = { url ->
-                        runCatching {
-                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            context.startActivity(intent)
-                        }
-                    }
-                )
-            }
-
-            // Section 2: Logistics Query Phone Tail
-            SettingsSectionCard(
-                icon = Icons.Rounded.Phone,
-                title = stringResource(R.string.settings_section_tracking_tail),
-                trailingBadge = "当前 $trackingPhoneTail"
-            ) {
-                Text(
-                    text = stringResource(R.string.settings_tracking_tail_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    OutlinedTextField(
-                        value = phoneTailDraft,
-                        onValueChange = { input ->
-                            val filtered = input.filter { it.isDigit() }.take(4)
-                            phoneTailDraft = filtered
-                            tailSavedBanner = false
-                        },
-                        label = { Text(stringResource(R.string.label_phone_tail_input)) },
-                        placeholder = { Text("例如 3796") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        shape = RoundedCornerShape(10.dp),
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(
-                            fontFamily = MonoCodeFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 2.sp
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("settings_phone_tail_input")
-                    )
-
-                    val isTailValid = phoneTailDraft.length == 4
-                    val isTailChanged = phoneTailDraft != trackingPhoneTail
-                    Button(
-                        onClick = {
-                            onSavePhoneTail(phoneTailDraft)
-                            tailSavedBanner = true
-                            Toast.makeText(
-                                context,
-                                "查询尾号已更新为 $phoneTailDraft",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        },
-                        enabled = isTailValid && isTailChanged,
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        modifier = Modifier
-                            .height(52.dp)
-                            .testTag("settings_save_phone_tail_button")
-                    ) {
-                        Text(
-                            text = stringResource(R.string.action_save_tail),
-                            style = MaterialTheme.typography.labelLarge
-                        )
-                    }
-                }
-
-                if (tailSavedBanner) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = null,
-                            tint = extColors.shippedText,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = "已保存尾号 $trackingPhoneTail，单条与批量查物流均立即生效",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = extColors.shippedText
-                        )
-                    }
-                }
-            }
-
-            // Section 3: Backend Account Management
-            SettingsSectionCard(
-                icon = Icons.Rounded.AccountCircle,
-                title = stringResource(R.string.label_account_title)
-            ) {
-                Text(
-                    text = "已接入后台：yzwadmin.youjixin.asia",
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoCodeFontFamily),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                OutlinedTextField(
-                    value = accountDraft,
-                    onValueChange = { accountDraft = it },
-                    label = { Text(stringResource(R.string.label_account_input)) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("account_username_input")
-                )
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                OutlinedTextField(
-                    value = passwordDraft,
-                    onValueChange = { passwordDraft = it },
-                    label = { Text(stringResource(R.string.label_password_input)) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
-                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { showPassword = !showPassword }) {
-                            Icon(
-                                imageVector = if (showPassword) AppIcons.VisibilityOff else AppIcons.Visibility,
-                                contentDescription = if (showPassword) "隐藏密码" else "显示密码"
-                            )
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("account_password_input")
-                )
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                Button(
-                    onClick = { onSaveAndRelogin(accountDraft, passwordDraft) },
-                    enabled = accountDraft.isNotBlank() && passwordDraft.isNotBlank(),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("save_and_relogin_button")
-                ) {
-                    Text(text = stringResource(R.string.action_save_and_login))
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                OutlinedButton(
-                    onClick = onOpenWebLogin,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, extColors.cardBorder),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("open_web_login_button")
-                ) {
-                    Icon(
-                        imageVector = AppIcons.Language,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(text = stringResource(R.string.action_web_login))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AuthStatusChip(authStatus: AuthStatus) {
-    val extColors = LocalYouxinColors.current
     val (badgeBg, badgeText, statusLabel) = when (authStatus) {
-        AuthStatus.AUTHENTICATED -> Triple(
-            extColors.shippedBg,
-            extColors.shippedText,
-            stringResource(R.string.label_session_active)
-        )
-        AuthStatus.LOGGING_IN, AuthStatus.CHECKING -> Triple(
-            extColors.pendingBg,
-            extColors.pendingText,
-            stringResource(R.string.label_session_connecting)
-        )
-        AuthStatus.NEEDS_MANUAL_LOGIN -> Triple(
-            MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
-            MaterialTheme.colorScheme.error,
-            stringResource(R.string.label_session_needs_login)
-        )
+        AuthStatus.AUTHENTICATED -> if (onDarkHeader) {
+            Triple(
+                androidx.compose.ui.graphics.Color(0xFF10B981).copy(alpha = 0.24f),
+                androidx.compose.ui.graphics.Color(0xFFA7F3D0),
+                stringResource(R.string.label_session_active)
+            )
+        } else {
+            Triple(
+                extColors.shippedBg,
+                extColors.shippedText,
+                stringResource(R.string.label_session_active)
+            )
+        }
+        AuthStatus.LOGGING_IN, AuthStatus.CHECKING -> if (onDarkHeader) {
+            Triple(
+                androidx.compose.ui.graphics.Color(0xFFF59E0B).copy(alpha = 0.24f),
+                androidx.compose.ui.graphics.Color(0xFFFDE68A),
+                stringResource(R.string.label_session_connecting)
+            )
+        } else {
+            Triple(
+                extColors.pendingBg,
+                extColors.pendingText,
+                stringResource(R.string.label_session_connecting)
+            )
+        }
+        AuthStatus.NEEDS_MANUAL_LOGIN -> if (onDarkHeader) {
+            Triple(
+                androidx.compose.ui.graphics.Color(0xFFEF4444).copy(alpha = 0.28f),
+                androidx.compose.ui.graphics.Color(0xFFFECACA),
+                stringResource(R.string.label_session_needs_login)
+            )
+        } else {
+            Triple(
+                MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
+                MaterialTheme.colorScheme.error,
+                stringResource(R.string.label_session_needs_login)
+            )
+        }
     }
     Surface(shape = RoundedCornerShape(999.dp), color = badgeBg) {
         Text(
@@ -372,17 +110,16 @@ private fun AuthStatusChip(authStatus: AuthStatus) {
 }
 
 @Composable
-private fun SettingsSectionCard(
+fun SettingsSectionCard(
     icon: ImageVector,
     title: String,
     trailingBadge: String? = null,
     content: @Composable () -> Unit
 ) {
     val extColors = LocalYouxinColors.current
-    // Exact concentric geometry: R_outer (20dp) - inset (14dp) = R_inner (6dp..10dp)
     Surface(
         shape = RoundedCornerShape(20.dp),
-        color = extColors.routeSurface,
+        color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, extColors.cardBorder),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -419,7 +156,7 @@ private fun SettingsSectionCard(
                 if (!trailingBadge.isNullOrBlank()) {
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.surface,
+                        color = extColors.routeSurface,
                         border = BorderStroke(0.5.dp, extColors.cardBorder)
                     ) {
                         Text(
@@ -441,7 +178,7 @@ private fun SettingsSectionCard(
 }
 
 @Composable
-private fun VersionAndUpdateSectionContent(
+fun VersionAndUpdateSectionContent(
     appUpdateState: AppUpdateState,
     preferUpdateMirror: Boolean,
     onTogglePreferMirror: (Boolean) -> Unit,
@@ -454,7 +191,6 @@ private fun VersionAndUpdateSectionContent(
 ) {
     val extColors = LocalYouxinColors.current
 
-    // Version info row
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -493,10 +229,9 @@ private fun VersionAndUpdateSectionContent(
 
     Spacer(modifier = Modifier.height(8.dp))
 
-    // Domestic mirror acceleration switch
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surface,
+        color = extColors.routeSurface,
         border = BorderStroke(0.5.dp, extColors.cardBorder),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -553,7 +288,7 @@ private fun VersionAndUpdateSectionContent(
         AppUpdateState.Checking -> {
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surface,
+                color = extColors.routeSurface,
                 border = BorderStroke(0.5.dp, extColors.cardBorder),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -637,7 +372,7 @@ private fun VersionAndUpdateSectionContent(
             val pct = (appUpdateState.progress * 100f).roundToInt().coerceIn(0, 100)
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surface,
+                color = extColors.routeSurface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -825,7 +560,7 @@ private fun ReleaseDetailsCard(release: GitHubReleaseInfo) {
     val extColors = LocalYouxinColors.current
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surface,
+        color = extColors.routeSurface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)),
         modifier = Modifier.fillMaxWidth()
     ) {

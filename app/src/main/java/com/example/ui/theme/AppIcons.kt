@@ -589,4 +589,20 @@ object AppIcons {
             }
         }
     }
+
+    val BarChart: ImageVector by lazy {
+        roundedIcon("BarChart") {
+            iconPath {
+                moveTo(6f, 20f); curveToRelative(-1.1f, 0f, -2f, -0.9f, -2f, -2f); verticalLineToRelative(-7f)
+                curveToRelative(0f, -1.1f, 0.9f, -2f, 2f, -2f); reflectiveCurveToRelative(2f, 0.9f, 2f, 2f)
+                verticalLineToRelative(7f); curveToRelative(0f, 1.1f, -0.9f, 2f, -2f, 2f); close()
+                moveTo(12f, 20f); curveToRelative(-1.1f, 0f, -2f, -0.9f, -2f, -2f); verticalLineTo(6f)
+                curveToRelative(0f, -1.1f, 0.9f, -2f, 2f, -2f); reflectiveCurveToRelative(2f, 0.9f, 2f, 2f)
+                verticalLineToRelative(12f); curveToRelative(0f, 1.1f, -0.9f, 2f, -2f, 2f); close()
+                moveTo(18f, 20f); curveToRelative(-1.1f, 0f, -2f, -0.9f, -2f, -2f); verticalLineToRelative(-4f)
+                curveToRelative(0f, -1.1f, 0.9f, -2f, 2f, -2f); reflectiveCurveToRelative(2f, 0.9f, 2f, 2f)
+                verticalLineToRelative(4f); curveToRelative(0f, 1.1f, -0.9f, 2f, -2f, 2f); close()
+            }
+        }
+    }
 }

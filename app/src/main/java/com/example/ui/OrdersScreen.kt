@@ -100,7 +100,6 @@ import com.example.model.OrderItem
 import com.example.model.OrderTab
 import com.example.model.ProvinceScope
 import com.example.model.TimeFilterState
-import com.example.ui.components.AppSettingsSheet
 import com.example.ui.components.CollapsibleOrdersHeader
 import com.example.ui.components.CustomTimeRangeSheet
 import com.example.ui.components.FloatingLiquidOrderTabBar
@@ -125,6 +124,7 @@ fun OrdersScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val batchUiState by viewModel.batchUiState.collectAsStateWithLifecycle()
+    val analyticsUiState by viewModel.analyticsUiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -132,6 +132,7 @@ fun OrdersScreen(
     val scope = rememberCoroutineScope()
     val searchFocusRequester = remember { FocusRequester() }
     var showBatchTrackingScreen by remember { mutableStateOf(false) }
+    var showAnalyticsScreen by remember { mutableStateOf(false) }
     var activeManualTrackingQuery by remember { mutableStateOf<String?>(null) }
 
     // Silently refresh active tab when returning to foreground after >= 3 minutes
@@ -694,6 +695,84 @@ fun OrdersScreen(
             onCopyText = ::copyDetailText
         )
     }
+
+    // Secondary Screen: Full-Screen Settings ("设置")
+    AnimatedVisibility(
+        visible = uiState.showAccountSheet,
+        enter = slideInHorizontally(
+            initialOffsetX = { fullWidth -> fullWidth / 3 },
+            animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)
+        ) + fadeIn(animationSpec = tween(durationMillis = 200)),
+        exit = slideOutHorizontally(
+            targetOffsetX = { fullWidth -> fullWidth / 3 },
+            animationSpec = tween(durationMillis = 210, easing = FastOutSlowInEasing)
+        ) + fadeOut(animationSpec = tween(durationMillis = 180))
+    ) {
+        SettingsScreen(
+            account = uiState.account,
+            password = uiState.password,
+            authStatus = uiState.authStatus,
+            trackingPhoneTail = uiState.trackingPhoneTail,
+            appUpdateState = uiState.appUpdateState,
+            preferUpdateMirror = uiState.preferUpdateMirror,
+            onBack = {
+                showAnalyticsScreen = false
+                viewModel.dismissAccountSheet()
+            },
+            onOpenAnalytics = {
+                showAnalyticsScreen = true
+            },
+            onSavePhoneTail = viewModel::updateTrackingPhoneTail,
+            onTogglePreferMirror = viewModel::setPreferUpdateMirror,
+            onCheckUpdate = { viewModel.checkForAppUpdate(manual = true) },
+            onDownloadUpdate = viewModel::startAppUpdateDownload,
+            onCancelDownload = viewModel::cancelAppUpdateDownload,
+            onInstallUpdate = viewModel::installDownloadedUpdate,
+            onOpenUnknownSourcesSettings = {
+                runCatching {
+                    context.startActivity(viewModel.appUpdateManager.buildUnknownSourcesSettingsIntent())
+                }
+            },
+            onSaveAndRelogin = { acc, pwd ->
+                showAnalyticsScreen = false
+                viewModel.updateCredentialsAndRelogin(acc, pwd)
+            },
+            onOpenWebLogin = {
+                showAnalyticsScreen = false
+                viewModel.openInteractiveWebLogin()
+            }
+        )
+    }
+
+    // Secondary Screen (nested from Settings): Data Analytics ("数据分析")
+    AnimatedVisibility(
+        visible = uiState.showAccountSheet && showAnalyticsScreen,
+        enter = slideInHorizontally(
+            initialOffsetX = { fullWidth -> fullWidth / 3 },
+            animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)
+        ) + fadeIn(animationSpec = tween(durationMillis = 200)),
+        exit = slideOutHorizontally(
+            targetOffsetX = { fullWidth -> fullWidth / 3 },
+            animationSpec = tween(durationMillis = 210, easing = FastOutSlowInEasing)
+        ) + fadeOut(animationSpec = tween(durationMillis = 180))
+    ) {
+        DataAnalyticsScreen(
+            state = analyticsUiState,
+            onBack = { showAnalyticsScreen = false },
+            onEnsureLoaded = viewModel::ensureAnalyticsLoaded,
+            onRefresh = viewModel::reloadAnalytics,
+            onSelectTimePreset = viewModel::selectAnalyticsTimePreset,
+            onApplyCustomTimeRange = viewModel::applyAnalyticsCustomTimeRange,
+            onDismissCustomTimeSheet = viewModel::dismissAnalyticsCustomTimeSheet,
+            onSelectRegionFilter = viewModel::selectAnalyticsRegionFilter,
+            onOpenProvincePicker = viewModel::openAnalyticsProvincePicker,
+            onDismissProvincePicker = viewModel::dismissAnalyticsProvincePicker,
+            onSelectTrendMetric = viewModel::selectAnalyticsTrendMetric,
+            onSelectTrendBucket = viewModel::selectAnalyticsTrendBucket,
+            onSelectStatusSlice = viewModel::selectAnalyticsStatusSlice,
+            onDrillDownProvince = viewModel::drillDownAnalyticsProvince
+        )
+    }
     }
 
     // Interactive WebView Login Modal (if manual captcha/verification needed)
@@ -740,32 +819,6 @@ fun OrdersScreen(
             onApply = viewModel::applyCustomTimeRange,
             onReset = viewModel::resetTimeFilter,
             onDismiss = viewModel::dismissCustomTimeSheet
-        )
-    }
-
-    // Unified Settings Modal Sheet (Version & GitHub Update, Phone Tail, Backend Account)
-    if (uiState.showAccountSheet) {
-        AppSettingsSheet(
-            account = uiState.account,
-            password = uiState.password,
-            authStatus = uiState.authStatus,
-            trackingPhoneTail = uiState.trackingPhoneTail,
-            appUpdateState = uiState.appUpdateState,
-            preferUpdateMirror = uiState.preferUpdateMirror,
-            onSavePhoneTail = viewModel::updateTrackingPhoneTail,
-            onTogglePreferMirror = viewModel::setPreferUpdateMirror,
-            onCheckUpdate = { viewModel.checkForAppUpdate(manual = true) },
-            onDownloadUpdate = viewModel::startAppUpdateDownload,
-            onCancelDownload = viewModel::cancelAppUpdateDownload,
-            onInstallUpdate = viewModel::installDownloadedUpdate,
-            onOpenUnknownSourcesSettings = {
-                runCatching {
-                    context.startActivity(viewModel.appUpdateManager.buildUnknownSourcesSettingsIntent())
-                }
-            },
-            onSaveAndRelogin = viewModel::updateCredentialsAndRelogin,
-            onOpenWebLogin = viewModel::openInteractiveWebLogin,
-            onDismiss = viewModel::dismissAccountSheet
         )
     }
 }

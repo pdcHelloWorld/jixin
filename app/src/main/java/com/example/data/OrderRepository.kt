@@ -51,6 +51,16 @@ class OrderRepository(
     private val logisticsCache = ConcurrentHashMap<String, ParsedLogistics>()
     private val detailCache = ConcurrentHashMap<String, com.example.model.OrderDetail>()
 
+    private data class CachedAnalyticsRange(
+        val fetchedAtMs: Long,
+        val windowStartMs: Long,
+        val windowEndMs: Long,
+        val orders: List<OrderItem>
+    )
+
+    @Volatile
+    private var analyticsRangeCache: CachedAnalyticsRange? = null
+
     @Volatile
     private var resolvedAwaitingSpec: StatusQuerySpec? = null
 
@@ -123,6 +133,7 @@ class OrderRepository(
 
     fun invalidateAllCaches() {
         scopeCache.clear()
+        analyticsRangeCache = null
         resolvedAwaitingSpec = null
         resolvedPreparingSpec = null
         lastEmptyPreparingProbeAtMs = 0L
@@ -466,6 +477,154 @@ class OrderRepository(
             }
         }
         return deduped.values.sortedByDescending { it.createTimeMs ?: 0L }
+    }
+
+    /**
+     * Fetches ALL orders across ALL order statuses (待发货, 准备中, 已发货, 已完成, 待付款, 已取消, etc.)
+     * within [startMs, endMs] for Data Analytics.
+     *
+     * Caches the widest recently fetched window in memory so switching regions (全部 / 广东省 /
+     * 非广东省 / 任意省份) or narrowing date presets resolves instantaneously with zero network delay.
+     */
+    suspend fun fetchAllStatusOrdersInRange(
+        startMs: Long,
+        endMs: Long,
+        forceRefresh: Boolean = false,
+        onProgress: (String) -> Unit
+    ): Pair<List<OrderItem>, Long> {
+        val nowMs = System.currentTimeMillis()
+        if (!forceRefresh) {
+            val cached = analyticsRangeCache
+            if (cached != null &&
+                nowMs - cached.fetchedAtMs <= CACHE_TTL_MS &&
+                startMs >= cached.windowStartMs &&
+                endMs <= cached.windowEndMs + 60_000L
+            ) {
+                val sliced = cached.orders.filter { row ->
+                    val created = row.createTimeMs ?: return@filter false
+                    created in startMs..endMs
+                }
+                return sliced to cached.fetchedAtMs
+            }
+        }
+
+        val session = sessionStore.loadSession()
+        if (session.token.isBlank() && session.cookies.isBlank()) {
+            throw AuthExpiredException("尚未登录")
+        }
+
+        val maxAnalyticsPages = 160
+        val matched = mutableListOf<OrderItem>()
+        var fetchedRows = 0
+        var sourceCount = 0
+        var sourcePages = 0
+
+        fun processPage(pageNo: Int, page: ParsedOrderPage): Boolean {
+            if (page.isAuthError) {
+                throw AuthExpiredException(page.msg.ifBlank { "登录状态已过期" })
+            }
+            if (page.code != 1) {
+                throw IllegalStateException(page.msg.ifBlank { "订单接口返回错误" })
+            }
+            if (sourceCount == 0 && page.count > 0) {
+                sourceCount = page.count
+                sourcePages = ceil(sourceCount.toDouble() / FETCH_PAGE_SIZE).toInt()
+            }
+            fetchedRows += page.orders.size
+
+            for (row in page.orders) {
+                val created = row.createTimeMs ?: continue
+                if (created in startMs..endMs) {
+                    matched.add(row)
+                }
+            }
+
+            val totalPagesLabel = if (sourcePages > 0) "$sourcePages" else "?"
+            onProgress("正在扫描全状态订单 $pageNo/$totalPagesLabel 页 · 已采集 ${matched.size} 单")
+
+            if (page.orders.isEmpty()) return true
+            if (sourceCount > 0 && fetchedRows >= sourceCount) return true
+            if (page.orders.size < FETCH_PAGE_SIZE) return true
+
+            val oldestCreatedAt = page.orders.lastOrNull()?.createTimeMs
+            if (oldestCreatedAt != null && oldestCreatedAt < startMs) {
+                return true
+            }
+            return false
+        }
+
+        coroutineContext.ensureActive()
+        onProgress("正在连接后台采集全状态订单…")
+        val firstPage = apiClient.fetchOrderListPage(
+            pageNo = 1,
+            pageSize = FETCH_PAGE_SIZE,
+            orderStatus = "",
+            statusName = "",
+            token = session.token,
+            cookies = session.cookies,
+            apiPrefix = session.apiPrefix
+        )
+        var shouldStop = processPage(1, firstPage)
+
+        var nextBatchStart = 2
+        while (!shouldStop && nextBatchStart <= maxAnalyticsPages) {
+            coroutineContext.ensureActive()
+            val maxKnown = if (sourcePages > 0) sourcePages else maxAnalyticsPages
+            val batchEnd = min(
+                min(nextBatchStart + SOURCE_FETCH_CONCURRENCY - 1, maxKnown),
+                maxAnalyticsPages
+            )
+            val pagesToFetch = (nextBatchStart..batchEnd).toList()
+            val batchResults = coroutineScope {
+                pagesToFetch.map { pageNo ->
+                    async {
+                        pageNo to apiClient.fetchOrderListPage(
+                            pageNo = pageNo,
+                            pageSize = FETCH_PAGE_SIZE,
+                            orderStatus = "",
+                            statusName = "",
+                            token = session.token,
+                            cookies = session.cookies,
+                            apiPrefix = session.apiPrefix
+                        )
+                    }
+                }.awaitAll()
+            }
+            for ((pageNo, page) in batchResults) {
+                if (processPage(pageNo, page)) {
+                    shouldStop = true
+                    break
+                }
+            }
+            nextBatchStart = batchEnd + 1
+        }
+
+        val deduped = LinkedHashMap<String, OrderItem>(matched.size)
+        for (item in matched) {
+            val key = item.id.ifBlank { "${item.createTimeText}_${item.senderName}_${item.receiverName}_${item.price}" }
+            if (!deduped.containsKey(key)) {
+                deduped[key] = item
+            }
+        }
+        val sorted = deduped.values.sortedByDescending { it.createTimeMs ?: 0L }
+        val fetchedAt = System.currentTimeMillis()
+
+        // Preserve wider fresh cache if current query is a narrower sub-window and not forced
+        val prev = analyticsRangeCache
+        val shouldReplaceCache = forceRefresh ||
+            prev == null ||
+            fetchedAt - prev.fetchedAtMs > CACHE_TTL_MS ||
+            startMs <= prev.windowStartMs ||
+            endMs >= prev.windowEndMs
+        if (shouldReplaceCache) {
+            analyticsRangeCache = CachedAnalyticsRange(
+                fetchedAtMs = fetchedAt,
+                windowStartMs = startMs,
+                windowEndMs = endMs,
+                orders = sorted
+            )
+        }
+        return sorted to fetchedAt
     }
 
     /**
