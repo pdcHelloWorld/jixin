@@ -75,6 +75,10 @@
     <string name="action_back">返回</string>
     <string name="batch_step1_title">先选择要排查的时间范围</string>
     <string name="action_batch_custom_time">自定义时间范围</string>
+    <string name="action_batch_after_order">自某个订单之后</string>
+    <string name="title_batch_after_order_sheet">自某个订单之后</string>
+    <string name="placeholder_anchor_order_search">输入寄件人、收件人或物流号</string>
+    <string name="action_search_anchor_order">查询</string>
     <string name="action_batch_pause">暂停批量查询</string>
     <string name="action_batch_single_query">单独查询该单号</string>
     <string name="action_order_detail">详情</string>

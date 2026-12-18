@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.DateRange
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -141,9 +142,13 @@ fun BatchTimeRangeSelectorBar(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
                             ) {
-                                if (preset == BatchTimePreset.CUSTOM) {
+                                if (preset == BatchTimePreset.CUSTOM || preset == BatchTimePreset.AFTER_ORDER) {
                                     Icon(
-                                        imageVector = Icons.Rounded.DateRange,
+                                        imageVector = if (preset == BatchTimePreset.CUSTOM) {
+                                            Icons.Rounded.DateRange
+                                        } else {
+                                            Icons.Rounded.Search
+                                        },
                                         contentDescription = null,
                                         tint = fg,
                                         modifier = Modifier.size(14.dp)

@@ -75,6 +75,9 @@ object TimeFilterUtils {
     private val shortDateHourFormatter = ThreadLocal.withInitial {
         SimpleDateFormat("MM-dd HH:00", Locale.CHINA)
     }
+    private val shortDateMinuteFormatter = ThreadLocal.withInitial {
+        SimpleDateFormat("MM-dd HH:mm", Locale.CHINA)
+    }
     private val fullDateHourFormatter = ThreadLocal.withInitial {
         SimpleDateFormat("yyyy-MM-dd HH:00", Locale.CHINA)
     }
@@ -88,6 +91,11 @@ object TimeFilterUtils {
     fun formatShortDateTimeHour(ms: Long?): String {
         if (ms == null) return "不限"
         return shortDateHourFormatter.get()!!.format(Date(ms))
+    }
+
+    fun formatShortDateTimeMinute(ms: Long?): String {
+        if (ms == null) return "不限"
+        return shortDateMinuteFormatter.get()!!.format(Date(ms))
     }
 
     fun formatFullDateHour(ms: Long?): String {

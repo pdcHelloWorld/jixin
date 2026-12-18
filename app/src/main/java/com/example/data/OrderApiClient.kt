@@ -186,17 +186,19 @@ class OrderApiClient {
         statusName: String,
         token: String,
         cookies: String,
-        apiPrefix: String
+        apiPrefix: String,
+        outDeliveNo: String = "",
+        orderNo: String = ""
     ): ParsedOrderPage = withContext(Dispatchers.IO) {
         val cleanPrefix = apiPrefix.trimEnd('/')
         val baseUrl = "$BASE_ORIGIN$cleanPrefix/order/lists".toHttpUrl()
         val url = baseUrl.newBuilder()
             .addQueryParameter("page_no", pageNo.toString())
             .addQueryParameter("page_size", pageSize.toString())
-            .addQueryParameter("order_no", "")
+            .addQueryParameter("order_no", orderNo)
             .addQueryParameter("order_type", "")
             .addQueryParameter("transaction_id", "")
-            .addQueryParameter("out_delive_no", "")
+            .addQueryParameter("out_delive_no", outDeliveNo)
             .addQueryParameter("order_status", orderStatus)
             .addQueryParameter("pay_status", "")
             .addQueryParameter("pay_type", "")

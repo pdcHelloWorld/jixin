@@ -3,6 +3,7 @@ package com.example.viewmodel
 import com.example.data.AuthExpiredException
 import com.example.data.ChinaPostTraceParser
 import com.example.data.OrderRepository
+import com.example.model.AnchorOrderCandidate
 import com.example.model.BatchItemStatus
 import com.example.model.BatchQueryOutcome
 import com.example.model.BatchTimePreset
@@ -71,6 +72,13 @@ data class BatchTrackingUiState(
     val activeProvinceScope: ProvinceScope = ProvinceScope.GUANGDONG,
     val selectedRange: BatchTimeRange? = null,
     val showCustomTimeSheet: Boolean = false,
+    val showAnchorOrderSheet: Boolean = false,
+    val anchorSearchQuery: String = "",
+    val isSearchingAnchorOrders: Boolean = false,
+    val anchorSearchStatusText: String = "",
+    val anchorSearchError: String? = null,
+    val anchorSearchHasExecuted: Boolean = false,
+    val anchorSearchCandidates: List<AnchorOrderCandidate> = emptyList(),
     val isPreparingOrders: Boolean = false,
     val prepStatusText: String = "",
     val prepError: String? = null,
@@ -137,6 +145,7 @@ class BatchTrackingCoordinator(
     val uiState: StateFlow<BatchTrackingUiState> = _uiState.asStateFlow()
 
     private var prepJob: Job? = null
+    private var anchorSearchJob: Job? = null
     private var nextAdvanceJob: Job? = null
     private var bypassCacheForCurrentRun: Boolean = false
     private var forceReloadNextItem: Boolean = false
@@ -173,9 +182,146 @@ class BatchTrackingCoordinator(
         _uiState.update { it.copy(showCustomTimeSheet = false) }
     }
 
+    fun openAnchorOrderSheet() {
+        _uiState.update {
+            it.copy(
+                showAnchorOrderSheet = true,
+                anchorSearchError = null
+            )
+        }
+    }
+
+    fun dismissAnchorOrderSheet() {
+        anchorSearchJob?.cancel()
+        _uiState.update {
+            it.copy(
+                showAnchorOrderSheet = false,
+                isSearchingAnchorOrders = false,
+                anchorSearchStatusText = ""
+            )
+        }
+    }
+
+    fun updateAnchorSearchQuery(query: String) {
+        if (query.isBlank()) {
+            anchorSearchJob?.cancel()
+            _uiState.update {
+                it.copy(
+                    anchorSearchQuery = "",
+                    isSearchingAnchorOrders = false,
+                    anchorSearchStatusText = "",
+                    anchorSearchError = null,
+                    anchorSearchHasExecuted = false,
+                    anchorSearchCandidates = emptyList()
+                )
+            }
+        } else {
+            _uiState.update {
+                it.copy(
+                    anchorSearchQuery = query,
+                    anchorSearchError = null
+                )
+            }
+        }
+    }
+
+    fun searchAnchorOrders(rawQuery: String = _uiState.value.anchorSearchQuery) {
+        val trimmed = rawQuery.trim()
+        if (trimmed.isBlank()) {
+            _uiState.update {
+                it.copy(anchorSearchError = "请输入寄件人、收件人姓名或物流单号")
+            }
+            return
+        }
+        anchorSearchJob?.cancel()
+        _uiState.update {
+            it.copy(
+                anchorSearchQuery = trimmed,
+                isSearchingAnchorOrders = true,
+                anchorSearchStatusText = "正在查询匹配订单…",
+                anchorSearchError = null,
+                anchorSearchHasExecuted = true
+            )
+        }
+        anchorSearchJob = scope.launch {
+            try {
+                val results = repository.searchAnchorOrders(trimmed) { progressText ->
+                    _uiState.update { it.copy(anchorSearchStatusText = progressText) }
+                }
+                val logisticsSnapshot = repository.getCachedLogisticsSnapshot()
+                if (logisticsSnapshot.isNotEmpty()) {
+                    onLogisticsDiscovered(logisticsSnapshot)
+                }
+                _uiState.update {
+                    it.copy(
+                        isSearchingAnchorOrders = false,
+                        anchorSearchStatusText = "",
+                        anchorSearchError = null,
+                        anchorSearchCandidates = results
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: AuthExpiredException) {
+                _uiState.update {
+                    it.copy(
+                        isSearchingAnchorOrders = false,
+                        anchorSearchStatusText = "",
+                        anchorSearchError = "后台登录状态已过期，请返回首页重新登录后再试"
+                    )
+                }
+                onAuthExpired()
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isSearchingAnchorOrders = false,
+                        anchorSearchStatusText = "",
+                        anchorSearchError = e.message ?: "检索订单失败，请检查网络后重试"
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectAnchorOrder(candidate: AnchorOrderCandidate) {
+        val anchorOrder = candidate.order
+        val anchorMs = anchorOrder.createTimeMs
+        if (anchorMs == null) {
+            _uiState.update {
+                it.copy(anchorSearchError = "该订单缺少有效下单时间，无法作为排查起点")
+            }
+            return
+        }
+        anchorSearchJob?.cancel()
+        val now = System.currentTimeMillis()
+        val sender = anchorOrder.senderName.ifBlank { "未知" }
+        val receiver = anchorOrder.receiverName.ifBlank { "未知" }
+        val timeLabel = TimeFilterUtils.formatShortDateTimeMinute(anchorMs)
+        val range = BatchTimeRange(
+            preset = BatchTimePreset.AFTER_ORDER,
+            startMs = anchorMs,
+            endMs = maxOf(now, anchorMs),
+            displayLabel = "自「$sender→$receiver」$timeLabel 起",
+            anchorOrder = anchorOrder
+        )
+        _uiState.update {
+            it.copy(
+                showAnchorOrderSheet = false,
+                isSearchingAnchorOrders = false,
+                anchorSearchStatusText = "",
+                anchorSearchError = null
+            )
+        }
+        loadOrdersForRange(range, forceRefresh = false)
+    }
+
     fun selectTimePreset(preset: BatchTimePreset) {
         if (preset == BatchTimePreset.CUSTOM) {
             openCustomTimeSheet()
+            return
+        }
+        if (preset == BatchTimePreset.AFTER_ORDER) {
+            openAnchorOrderSheet()
             return
         }
         val now = System.currentTimeMillis()
@@ -187,7 +333,8 @@ class BatchTrackingCoordinator(
             BatchTimePreset.LAST_24H -> (now - 24L * hourMs) to now
             BatchTimePreset.LAST_48H -> (now - 48L * hourMs) to now
             BatchTimePreset.LAST_3D -> (now - 72L * hourMs) to now
-            BatchTimePreset.CUSTOM -> TimeFilterUtils.startOfDayMs(now) to now
+            BatchTimePreset.CUSTOM,
+            BatchTimePreset.AFTER_ORDER -> TimeFilterUtils.startOfDayMs(now) to now
         }
         val range = BatchTimeRange(
             preset = preset,
@@ -218,7 +365,12 @@ class BatchTrackingCoordinator(
 
     fun reloadCurrentRange() {
         val currentRange = _uiState.value.selectedRange ?: return
-        loadOrdersForRange(currentRange, forceRefresh = true)
+        val refreshedRange = if (currentRange.preset == BatchTimePreset.AFTER_ORDER) {
+            currentRange.copy(endMs = maxOf(System.currentTimeMillis(), currentRange.startMs))
+        } else {
+            currentRange
+        }
+        loadOrdersForRange(refreshedRange, forceRefresh = true)
     }
 
     private fun loadOrdersForRange(range: BatchTimeRange, forceRefresh: Boolean) {

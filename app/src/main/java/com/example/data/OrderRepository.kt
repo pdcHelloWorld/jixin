@@ -551,6 +551,248 @@ class OrderRepository(
     }
 
     /**
+     * Searches orders across all statuses by sender name, receiver name, logistics tracking number,
+     * or order number so the user can pick an anchor order for "自某个订单之后" batch logistics tracking.
+     */
+    suspend fun searchAnchorOrders(
+        rawQuery: String,
+        onProgress: (String) -> Unit
+    ): List<com.example.model.AnchorOrderCandidate> {
+        val query = rawQuery.trim()
+        if (query.isBlank()) return emptyList()
+
+        val session = sessionStore.loadSession()
+        if (session.token.isBlank() && session.cookies.isBlank()) {
+            throw AuthExpiredException("尚未登录")
+        }
+
+        val resultsByKey = LinkedHashMap<String, com.example.model.AnchorOrderCandidate>()
+        fun orderKey(order: OrderItem): String =
+            order.id.ifBlank { "${order.orderNo}_${order.createTimeText}_${order.senderName}_${order.receiverName}" }
+
+        fun knownTrackingFor(order: OrderItem): List<String> =
+            (order.listLogisticsNumbers + logisticsCache[order.id]?.numbers.orEmpty())
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+
+        fun matchOrderLocally(order: OrderItem): com.example.model.AnchorOrderCandidate? {
+            val trackingNos = knownTrackingFor(order)
+            val matchedSender = order.senderName.contains(query, ignoreCase = true)
+            val matchedReceiver = order.receiverName.contains(query, ignoreCase = true)
+            val matchedTracking = trackingNos.any { it.contains(query, ignoreCase = true) }
+            val matchedOrderNo = order.orderNo.contains(query, ignoreCase = true)
+            if (!matchedSender && !matchedReceiver && !matchedTracking && !matchedOrderNo) {
+                return null
+            }
+            val reason = when {
+                matchedTracking -> "匹配物流号"
+                matchedSender && matchedReceiver -> "匹配寄/收件人"
+                matchedSender -> "匹配寄件人"
+                matchedReceiver -> "匹配收件人"
+                else -> "匹配订单号"
+            }
+            return com.example.model.AnchorOrderCandidate(
+                order = order,
+                matchedTrackingNumbers = trackingNos,
+                matchReason = reason
+            )
+        }
+
+        fun recordCandidate(candidate: com.example.model.AnchorOrderCandidate) {
+            val key = orderKey(candidate.order)
+            val existing = resultsByKey[key]
+            if (existing == null || existing.matchedTrackingNumbers.isEmpty() && candidate.matchedTrackingNumbers.isNotEmpty()) {
+                resultsByKey[key] = candidate
+            }
+        }
+
+        val looksLikeCode = query.length >= 4 && query.all { it.isLetterOrDigit() || it == '-' || it == '_' }
+
+        // 1) If query looks like a tracking/order code, try direct server-side lookup first (instant across all history)
+        if (looksLikeCode) {
+            coroutineContext.ensureActive()
+            onProgress("正在按物流号/订单号精准检索后台…")
+            val byTrackingPage = runCatching {
+                apiClient.fetchOrderListPage(
+                    pageNo = 1,
+                    pageSize = 30,
+                    orderStatus = "",
+                    statusName = "",
+                    token = session.token,
+                    cookies = session.cookies,
+                    apiPrefix = session.apiPrefix,
+                    outDeliveNo = query
+                )
+            }.getOrNull()
+            if (byTrackingPage?.isAuthError == true) {
+                throw AuthExpiredException(byTrackingPage.msg.ifBlank { "登录状态已过期" })
+            }
+            if (byTrackingPage != null &&
+                byTrackingPage.code == 1 &&
+                byTrackingPage.orders.isNotEmpty() &&
+                isTrulyServerFiltered(byTrackingPage, knownUnfilteredOrderTotal) &&
+                byTrackingPage.count in 1..60
+            ) {
+                val subset = byTrackingPage.orders.take(15)
+                runCatching {
+                    enrichMissingLogisticsForOrders(subset) { _, _, _, _ -> }
+                }
+                for (order in subset) {
+                    val trackingNos = knownTrackingFor(order)
+                    recordCandidate(
+                        com.example.model.AnchorOrderCandidate(
+                            order = order,
+                            matchedTrackingNumbers = trackingNos.ifEmpty { listOf(query) },
+                            matchReason = "匹配物流号"
+                        )
+                    )
+                }
+            }
+
+            if (resultsByKey.isEmpty() && query.length >= 8) {
+                val byOrderNoPage = runCatching {
+                    apiClient.fetchOrderListPage(
+                        pageNo = 1,
+                        pageSize = 20,
+                        orderStatus = "",
+                        statusName = "",
+                        token = session.token,
+                        cookies = session.cookies,
+                        apiPrefix = session.apiPrefix,
+                        orderNo = query
+                    )
+                }.getOrNull()
+                if (byOrderNoPage?.isAuthError == true) {
+                    throw AuthExpiredException(byOrderNoPage.msg.ifBlank { "登录状态已过期" })
+                }
+                if (byOrderNoPage != null &&
+                    byOrderNoPage.code == 1 &&
+                    byOrderNoPage.orders.isNotEmpty() &&
+                    isTrulyServerFiltered(byOrderNoPage, knownUnfilteredOrderTotal) &&
+                    byOrderNoPage.count in 1..30
+                ) {
+                    val subset = byOrderNoPage.orders.take(15)
+                    runCatching {
+                        enrichMissingLogisticsForOrders(subset) { _, _, _, _ -> }
+                    }
+                    for (order in subset) {
+                        recordCandidate(
+                            com.example.model.AnchorOrderCandidate(
+                                order = order,
+                                matchedTrackingNumbers = knownTrackingFor(order),
+                                matchReason = "匹配订单号"
+                            )
+                        )
+                    }
+                }
+            }
+
+            // Direct exact code hit resolved immediately
+            if (resultsByKey.isNotEmpty() && query.length >= 8) {
+                return resultsByKey.values.sortedByDescending { it.order.createTimeMs ?: 0L }
+            }
+        }
+
+        // 2) Check in-memory / snapshot caches immediately (covers cached logistics tails & recent tabs)
+        for (cachedScope in scopeCache.values) {
+            for (order in cachedScope.orders) {
+                matchOrderLocally(order)?.let(::recordCandidate)
+            }
+        }
+        analyticsRangeCache?.orders?.forEach { order ->
+            matchOrderLocally(order)?.let(::recordCandidate)
+        }
+
+        // 3) Scan recent unfiltered backend pages (up to 90 days / 16 pages at 500/page) for sender/receiver/cached tracking
+        val maxSearchPages = 16
+        val maxResultsCap = 40
+        val lookbackCutoffMs = System.currentTimeMillis() - 90L * 24L * 60L * 60L * 1000L
+        val dateFmt = java.text.SimpleDateFormat("MM-dd", java.util.Locale.CHINA)
+        var fetchedRows = 0
+        var sourceCount = 0
+        var sourcePages = 0
+
+        fun processSearchPage(pageNo: Int, page: ParsedOrderPage): Boolean {
+            if (page.isAuthError) {
+                throw AuthExpiredException(page.msg.ifBlank { "登录状态已过期" })
+            }
+            if (page.code != 1) {
+                throw IllegalStateException(page.msg.ifBlank { "订单接口返回错误" })
+            }
+            if (sourceCount == 0 && page.count > 0) {
+                sourceCount = page.count
+                knownUnfilteredOrderTotal = maxOf(knownUnfilteredOrderTotal, sourceCount)
+                sourcePages = ceil(sourceCount.toDouble() / FETCH_PAGE_SIZE).toInt()
+            }
+            fetchedRows += page.orders.size
+
+            for (row in page.orders) {
+                matchOrderLocally(row)?.let(::recordCandidate)
+            }
+
+            val oldestCreatedAt = page.orders.lastOrNull()?.createTimeMs
+            val datePart = oldestCreatedAt?.let { "（扫至 ${dateFmt.format(java.util.Date(it))}）" }.orEmpty()
+            onProgress("正在检索近期订单 第 $pageNo 页$datePart · 已找到 ${resultsByKey.size} 单")
+
+            if (page.orders.isEmpty()) return true
+            if (sourceCount > 0 && fetchedRows >= sourceCount) return true
+            if (page.orders.size < FETCH_PAGE_SIZE) return true
+            if (resultsByKey.size >= maxResultsCap) return true
+            if (oldestCreatedAt != null && oldestCreatedAt < lookbackCutoffMs) return true
+            return false
+        }
+
+        coroutineContext.ensureActive()
+        onProgress("正在检索近期订单…")
+        val firstPage = apiClient.fetchOrderListPage(
+            pageNo = 1,
+            pageSize = FETCH_PAGE_SIZE,
+            orderStatus = "",
+            statusName = "",
+            token = session.token,
+            cookies = session.cookies,
+            apiPrefix = session.apiPrefix
+        )
+        var shouldStop = processSearchPage(1, firstPage)
+
+        var nextBatchStart = 2
+        while (!shouldStop && nextBatchStart <= maxSearchPages) {
+            coroutineContext.ensureActive()
+            val maxKnown = if (sourcePages > 0) sourcePages else maxSearchPages
+            val batchEnd = min(
+                min(nextBatchStart + SOURCE_FETCH_CONCURRENCY - 1, maxKnown),
+                maxSearchPages
+            )
+            val pagesToFetch = (nextBatchStart..batchEnd).toList()
+            val batchResults = coroutineScope {
+                pagesToFetch.map { pageNo ->
+                    async {
+                        pageNo to apiClient.fetchOrderListPage(
+                            pageNo = pageNo,
+                            pageSize = FETCH_PAGE_SIZE,
+                            orderStatus = "",
+                            statusName = "",
+                            token = session.token,
+                            cookies = session.cookies,
+                            apiPrefix = session.apiPrefix
+                        )
+                    }
+                }.awaitAll()
+            }
+            for ((pageNo, page) in batchResults) {
+                if (processSearchPage(pageNo, page)) {
+                    shouldStop = true
+                    break
+                }
+            }
+            nextBatchStart = batchEnd + 1
+        }
+
+        return resultsByKey.values.sortedByDescending { it.order.createTimeMs ?: 0L }
+    }
+
+    /**
      * Fetches ALL orders across ALL order statuses (待发货, 准备中, 已发货, 已完成, 待付款, 已取消, etc.)
      * within [startMs, endMs] for Data Analytics.
      *

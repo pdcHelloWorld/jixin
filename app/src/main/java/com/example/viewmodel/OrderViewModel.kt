@@ -17,6 +17,7 @@ import com.example.model.AnalyticsRegionFilter
 import com.example.model.AnalyticsTimePreset
 import com.example.model.AnalyticsTrendMetric
 import com.example.model.AnalyticsUiState
+import com.example.model.AnchorOrderCandidate
 import com.example.model.AppUpdateState
 import com.example.model.AuthStatus
 import com.example.model.BatchQueryOutcome
@@ -281,6 +282,16 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
         batchCoordinator.applyCustomTimeRange(startMs, endMs)
 
     fun dismissBatchCustomTimeSheet() = batchCoordinator.dismissCustomTimeSheet()
+
+    fun openBatchAnchorOrderSheet() = batchCoordinator.openAnchorOrderSheet()
+
+    fun dismissBatchAnchorOrderSheet() = batchCoordinator.dismissAnchorOrderSheet()
+
+    fun updateBatchAnchorSearchQuery(query: String) = batchCoordinator.updateAnchorSearchQuery(query)
+
+    fun searchBatchAnchorOrders(query: String) = batchCoordinator.searchAnchorOrders(query)
+
+    fun selectBatchAnchorOrder(candidate: AnchorOrderCandidate) = batchCoordinator.selectAnchorOrder(candidate)
 
     fun reloadBatchCurrentRange() = batchCoordinator.reloadCurrentRange()
 

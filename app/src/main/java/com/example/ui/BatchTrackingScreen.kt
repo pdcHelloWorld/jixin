@@ -31,14 +31,18 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.DateRange
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -67,11 +71,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.model.AnchorOrderCandidate
 import com.example.model.BatchTimePreset
 import com.example.model.BatchTrackingTab
 import com.example.model.ProvinceScope
 import com.example.model.TimeFilterState
 import com.example.model.TimePreset
+import com.example.ui.components.AnchorOrderPickerSheet
 import com.example.ui.components.BatchActionControlCard
 import com.example.ui.components.BatchCategoryTabBar
 import com.example.ui.components.BatchOrderTraceCard
@@ -93,6 +99,11 @@ fun BatchTrackingScreen(
     onSelectTimePreset: (BatchTimePreset) -> Unit,
     onApplyCustomTimeRange: (startMs: Long?, endMs: Long?) -> Unit,
     onDismissCustomTimeSheet: () -> Unit,
+    onOpenAnchorOrderSheet: () -> Unit,
+    onDismissAnchorOrderSheet: () -> Unit,
+    onUpdateAnchorSearchQuery: (String) -> Unit,
+    onSearchAnchorOrders: (String) -> Unit,
+    onSelectAnchorOrder: (AnchorOrderCandidate) -> Unit,
     onReloadCurrentRange: () -> Unit,
     onSelectTab: (BatchTrackingTab) -> Unit,
     onStartOrResumeBatch: () -> Unit,
@@ -255,6 +266,7 @@ fun BatchTrackingScreen(
                     InitialTimeRangePickerView(
                         provinceLabel = provinceLabel,
                         onSelectPreset = onSelectTimePreset,
+                        onOpenAfterOrder = onOpenAnchorOrderSheet,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
@@ -477,12 +489,31 @@ fun BatchTrackingScreen(
             onDismiss = onDismissCustomTimeSheet
         )
     }
+
+    if (state.showAnchorOrderSheet) {
+        AnchorOrderPickerSheet(
+            provinceLabel = provinceLabel,
+            activeProvinceScope = state.activeProvinceScope,
+            currentAnchorOrder = state.selectedRange?.anchorOrder,
+            query = state.anchorSearchQuery,
+            isSearching = state.isSearchingAnchorOrders,
+            statusText = state.anchorSearchStatusText,
+            errorText = state.anchorSearchError,
+            hasExecutedSearch = state.anchorSearchHasExecuted,
+            candidates = state.anchorSearchCandidates,
+            onQueryChange = onUpdateAnchorSearchQuery,
+            onSearch = onSearchAnchorOrders,
+            onSelectCandidate = onSelectAnchorOrder,
+            onDismiss = onDismissAnchorOrderSheet
+        )
+    }
 }
 
 @Composable
 private fun InitialTimeRangePickerView(
     provinceLabel: String,
     onSelectPreset: (BatchTimePreset) -> Unit,
+    onOpenAfterOrder: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val extColors = LocalYouxinColors.current
@@ -497,6 +528,8 @@ private fun InitialTimeRangePickerView(
 
     Column(
         modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
             .padding(horizontal = 20.dp, vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -596,6 +629,35 @@ private fun InitialTimeRangePickerView(
                     Text(
                         text = stringResource(R.string.action_batch_custom_time),
                         style = MaterialTheme.typography.labelLarge
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                OutlinedButton(
+                    onClick = onOpenAfterOrder,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.48f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                        contentColor = MaterialTheme.colorScheme.primary
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("batch_initial_after_order_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.action_batch_after_order),
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = FontWeight.SemiBold
+                        )
                     )
                 }
             }

@@ -23,7 +23,8 @@ enum class BatchTimePreset(val label: String) {
     LAST_24H("近24小时"),
     LAST_48H("近48小时"),
     LAST_3D("近3天"),
-    CUSTOM("自定义时段")
+    CUSTOM("自定义时段"),
+    AFTER_ORDER("自某订单后")
 }
 
 @Immutable
@@ -31,7 +32,15 @@ data class BatchTimeRange(
     val preset: BatchTimePreset,
     val startMs: Long,
     val endMs: Long,
-    val displayLabel: String
+    val displayLabel: String,
+    val anchorOrder: OrderItem? = null
+)
+
+@Immutable
+data class AnchorOrderCandidate(
+    val order: OrderItem,
+    val matchedTrackingNumbers: List<String> = emptyList(),
+    val matchReason: String = ""
 )
 
 @Immutable
