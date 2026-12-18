@@ -1,6 +1,13 @@
 package com.example.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -57,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.AnalyticsRegionFilter
+import com.example.model.AnalyticsScanProgress
 import com.example.model.AnalyticsTimePreset
 import com.example.model.AnalyticsTrendMetric
 import com.example.model.AnalyticsUiState
@@ -69,7 +77,9 @@ import com.example.ui.components.AnalyticsTrendChartCard
 import com.example.ui.components.CustomTimeRangeSheet
 import com.example.ui.components.ProvincePickerBottomSheet
 import com.example.ui.theme.LocalYouxinColors
+import com.example.ui.theme.MonoCodeFontFamily
 import com.example.viewmodel.TimeFilterUtils
+import kotlin.math.roundToInt
 
 @Composable
 fun DataAnalyticsScreen(
@@ -202,13 +212,16 @@ fun DataAnalyticsScreen(
                 modifier = Modifier.widthIn(max = 720.dp)
             )
 
-            // Live loading progress strip
-            if (state.isLoading) {
-                LinearProgressIndicator(
-                    strokeCap = StrokeCap.Round,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(3.dp)
+            // Pinned live loading progress strip (always visible below filters on every switch/refresh)
+            AnimatedVisibility(
+                visible = state.isLoading,
+                enter = expandVertically(animationSpec = tween(180)) + fadeIn(animationSpec = tween(150)),
+                exit = shrinkVertically(animationSpec = tween(180)) + fadeOut(animationSpec = tween(150)),
+                modifier = Modifier.widthIn(max = 720.dp)
+            ) {
+                AnalyticsLiveProgressStrip(
+                    progress = state.scanProgress,
+                    rangeLabel = state.selectedTimeRange.label
                 )
             }
 
@@ -222,31 +235,6 @@ fun DataAnalyticsScreen(
                     .widthIn(max = 720.dp)
                     .navigationBarsPadding()
             ) {
-                if (state.isLoading && state.loadingStatusText.isNotBlank()) {
-                    item(key = "loading_status_banner") {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
-                            ) {
-                                CircularProgressIndicator(
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = state.loadingStatusText,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                            }
-                        }
-                    }
-                }
 
                 if (!state.errorMessage.isNullOrBlank()) {
                     item(key = "error_card") {
@@ -512,6 +500,89 @@ private fun RegionSegmentChip(
                         modifier = Modifier.size(15.dp)
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnalyticsLiveProgressStrip(
+    progress: AnalyticsScanProgress,
+    rangeLabel: String
+) {
+    val extColors = LocalYouxinColors.current
+    val targetFraction = progress.progressFraction?.coerceIn(0f, 1f)
+    val animatedProgress = targetFraction?.let {
+        animateFloatAsState(
+            targetValue = it,
+            animationSpec = tween(durationMillis = 220),
+            label = "analytics_scan_progress"
+        ).value
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f),
+        border = BorderStroke(0.5.dp, extColors.cardBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("analytics_live_progress_strip")
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+            ) {
+                CircularProgressIndicator(
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = progress.statusText.ifBlank { "正在采集${rangeLabel}全状态订单…" },
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.Medium,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (targetFraction != null) {
+                        "${(targetFraction * 100f).roundToInt().coerceIn(1, 100)}%"
+                    } else {
+                        "连接中"
+                    },
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontFamily = MonoCodeFontFamily,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            if (animatedProgress != null) {
+                LinearProgressIndicator(
+                    progress = { animatedProgress },
+                    strokeCap = StrokeCap.Round,
+                    trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.5.dp)
+                )
+            } else {
+                LinearProgressIndicator(
+                    strokeCap = StrokeCap.Round,
+                    trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.5.dp)
+                )
             }
         }
     }

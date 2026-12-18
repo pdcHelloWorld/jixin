@@ -3,6 +3,7 @@ package com.example.viewmodel
 import com.example.data.AuthExpiredException
 import com.example.data.OrderRepository
 import com.example.model.AnalyticsRegionFilter
+import com.example.model.AnalyticsScanProgress
 import com.example.model.AnalyticsSummary
 import com.example.model.AnalyticsTimePreset
 import com.example.model.AnalyticsTimeRange
@@ -179,7 +180,10 @@ class DataAnalyticsCoordinator(
             _uiState.update {
                 it.copy(
                     isLoading = true,
-                    loadingStatusText = "正在采集${range.label}全状态订单…",
+                    scanProgress = AnalyticsScanProgress(
+                        statusText = "正在采集${range.label}全状态订单…",
+                        progressFraction = null
+                    ),
                     errorMessage = null
                 )
             }
@@ -188,9 +192,9 @@ class DataAnalyticsCoordinator(
                     startMs = range.startMs,
                     endMs = range.endMs,
                     forceRefresh = forceRefresh,
-                    onProgress = { msg ->
+                    onProgress = { progress ->
                         if (fetchGeneration == generation) {
-                            _uiState.update { it.copy(loadingStatusText = msg) }
+                            _uiState.update { it.copy(scanProgress = progress) }
                         }
                     }
                 )
@@ -209,7 +213,7 @@ class DataAnalyticsCoordinator(
                 _uiState.update {
                     it.copy(
                         isLoading = false,
-                        loadingStatusText = "",
+                        scanProgress = AnalyticsScanProgress(),
                         errorMessage = null,
                         lastFetchedAtMs = fetchedAtMs,
                         hasLoadedOnce = true,
@@ -230,7 +234,7 @@ class DataAnalyticsCoordinator(
                 _uiState.update {
                     it.copy(
                         isLoading = false,
-                        loadingStatusText = "",
+                        scanProgress = AnalyticsScanProgress(),
                         errorMessage = "登录状态已过期，正在尝试自动重新登录…"
                     )
                 }
@@ -240,7 +244,7 @@ class DataAnalyticsCoordinator(
                 _uiState.update {
                     it.copy(
                         isLoading = false,
-                        loadingStatusText = "",
+                        scanProgress = AnalyticsScanProgress(),
                         errorMessage = e.message ?: "统计数据加载失败，请点击右上角重试"
                     )
                 }

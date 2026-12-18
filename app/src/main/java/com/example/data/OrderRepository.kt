@@ -490,7 +490,7 @@ class OrderRepository(
         startMs: Long,
         endMs: Long,
         forceRefresh: Boolean = false,
-        onProgress: (String) -> Unit
+        onProgress: (com.example.model.AnalyticsScanProgress) -> Unit
     ): Pair<List<OrderItem>, Long> {
         val nowMs = System.currentTimeMillis()
         if (!forceRefresh) {
@@ -518,6 +518,27 @@ class OrderRepository(
         var fetchedRows = 0
         var sourceCount = 0
         var sourcePages = 0
+        var newestAnchorMs = maxOf(endMs, nowMs)
+        var lastKnownProgress: Float? = null
+        var lastReachedDate = ""
+        val dateFmt = java.text.SimpleDateFormat(
+            if ((endMs - startMs) <= 48L * 60L * 60L * 1000L) "MM-dd HH:mm" else "MM-dd",
+            java.util.Locale.CHINA
+        )
+
+        fun estimateProgress(pageNo: Int, oldestCreatedAt: Long?, done: Boolean): Float? {
+            if (done) return 1f
+            val timeFrac = oldestCreatedAt?.let { oldest ->
+                val span = (newestAnchorMs - startMs).coerceAtLeast(1L)
+                ((newestAnchorMs - oldest).toFloat() / span.toFloat()).coerceIn(0f, 1f)
+            }
+            val pageFrac = if (sourcePages > 0) {
+                (pageNo.toFloat() / sourcePages.toFloat()).coerceIn(0f, 1f)
+            } else null
+            val raw = listOfNotNull(timeFrac, pageFrac).maxOrNull() ?: return lastKnownProgress
+            val clamped = raw.coerceIn(0.05f, 0.98f)
+            return if (lastKnownProgress != null) maxOf(lastKnownProgress!!, clamped) else clamped
+        }
 
         fun processPage(pageNo: Int, page: ParsedOrderPage): Boolean {
             if (page.isAuthError) {
@@ -525,6 +546,11 @@ class OrderRepository(
             }
             if (page.code != 1) {
                 throw IllegalStateException(page.msg.ifBlank { "订单接口返回错误" })
+            }
+            if (pageNo == 1) {
+                page.orders.firstOrNull()?.createTimeMs?.let { firstTs ->
+                    newestAnchorMs = maxOf(firstTs, startMs + 1L)
+                }
             }
             if (sourceCount == 0 && page.count > 0) {
                 sourceCount = page.count
@@ -539,22 +565,45 @@ class OrderRepository(
                 }
             }
 
-            val totalPagesLabel = if (sourcePages > 0) "$sourcePages" else "?"
-            onProgress("正在扫描全状态订单 $pageNo/$totalPagesLabel 页 · 已采集 ${matched.size} 单")
-
-            if (page.orders.isEmpty()) return true
-            if (sourceCount > 0 && fetchedRows >= sourceCount) return true
-            if (page.orders.size < FETCH_PAGE_SIZE) return true
-
             val oldestCreatedAt = page.orders.lastOrNull()?.createTimeMs
-            if (oldestCreatedAt != null && oldestCreatedAt < startMs) {
-                return true
+            if (oldestCreatedAt != null) {
+                lastReachedDate = dateFmt.format(java.util.Date(oldestCreatedAt))
             }
-            return false
+
+            val willStop = page.orders.isEmpty() ||
+                (sourceCount > 0 && fetchedRows >= sourceCount) ||
+                page.orders.size < FETCH_PAGE_SIZE ||
+                (oldestCreatedAt != null && oldestCreatedAt < startMs)
+
+            val estProgress = estimateProgress(pageNo, oldestCreatedAt, done = willStop)
+            lastKnownProgress = estProgress
+
+            val datePart = if (lastReachedDate.isNotBlank()) " · 扫至 $lastReachedDate" else ""
+            val statusText = if (willStop) {
+                "采集完成，正在汇总 ${matched.size} 单统计数据…"
+            } else {
+                "第 $pageNo 页$datePart · 已采集 ${matched.size} 单"
+            }
+            onProgress(
+                com.example.model.AnalyticsScanProgress(
+                    statusText = statusText,
+                    scannedPages = pageNo,
+                    totalPages = sourcePages,
+                    collectedCount = matched.size,
+                    reachedDateLabel = lastReachedDate,
+                    progressFraction = estProgress
+                )
+            )
+            return willStop
         }
 
         coroutineContext.ensureActive()
-        onProgress("正在连接后台采集全状态订单…")
+        onProgress(
+            com.example.model.AnalyticsScanProgress(
+                statusText = "正在连接后台采集全状态订单…",
+                progressFraction = null
+            )
+        )
         val firstPage = apiClient.fetchOrderListPage(
             pageNo = 1,
             pageSize = FETCH_PAGE_SIZE,
@@ -575,6 +624,21 @@ class OrderRepository(
                 maxAnalyticsPages
             )
             val pagesToFetch = (nextBatchStart..batchEnd).toList()
+
+            // Immediately inform UI which pages are being requested in this parallel batch
+            val datePart = if (lastReachedDate.isNotBlank()) " · 扫至 $lastReachedDate" else ""
+            val batchRangeText = if (nextBatchStart == batchEnd) "第 $nextBatchStart 页" else "第 $nextBatchStart~$batchEnd 页"
+            onProgress(
+                com.example.model.AnalyticsScanProgress(
+                    statusText = "正在读取$batchRangeText$datePart · 已采集 ${matched.size} 单",
+                    scannedPages = nextBatchStart - 1,
+                    totalPages = sourcePages,
+                    collectedCount = matched.size,
+                    reachedDateLabel = lastReachedDate,
+                    progressFraction = lastKnownProgress
+                )
+            )
+
             val batchResults = coroutineScope {
                 pagesToFetch.map { pageNo ->
                     async {

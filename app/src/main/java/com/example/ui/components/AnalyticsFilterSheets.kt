@@ -5,8 +5,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,9 +14,10 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -46,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.AnalyticsRegionFilter
 import com.example.model.ChinaProvinces
@@ -56,7 +56,7 @@ import com.example.ui.theme.MonoCodeFontFamily
  * Multi-select Chinese province picker sheet for Data Analytics.
  * Displays live order counts from the selected time period so active provinces are easy to spot.
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProvincePickerBottomSheet(
     currentRegion: AnalyticsRegionFilter,
@@ -170,88 +170,92 @@ fun ProvincePickerBottomSheet(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            Box(
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 98.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 320.dp)
-                    .verticalScroll(rememberScrollState())
+                    .heightIn(min = 120.dp, max = 320.dp)
             ) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    orderedProvinces.forEach { province ->
-                        val isSelected = province in selectedSet
-                        val count = provinceCountsInPeriod[province] ?: 0
-                        val short = ChinaProvinces.shortName(province)
+                items(orderedProvinces, key = { it }) { province ->
+                    val isSelected = province in selectedSet
+                    val count = provinceCountsInPeriod[province] ?: 0
+                    val short = ChinaProvinces.shortName(province)
 
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable {
-                                    selectedSet = if (isSelected) {
-                                        selectedSet - province
-                                    } else {
-                                        selectedSet + province
-                                    }
-                                }
-                                .testTag("province_chip_$short")
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isSelected) {
-                                    MaterialTheme.colorScheme.primary
-                                } else if (count > 0) {
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                selectedSet = if (isSelected) {
+                                    selectedSet - province
                                 } else {
-                                    extColors.routeSurface
-                                },
-                                border = BorderStroke(
-                                    width = 1.dp,
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary else extColors.cardBorder
-                                )
+                                    selectedSet + province
+                                }
+                            }
+                            .testTag("province_chip_$short")
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primary
+                            } else if (count > 0) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                            } else {
+                                extColors.routeSurface
+                            },
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else extColors.cardBorder
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 9.dp)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)
-                                ) {
-                                    if (isSelected) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Check,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onPrimary,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                    }
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                }
+                                Text(
+                                    text = short,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (isSelected || count > 0) FontWeight.SemiBold else FontWeight.Normal
+                                    ),
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (count > 0) {
+                                    Spacer(modifier = Modifier.width(3.dp))
                                     Text(
-                                        text = short,
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            fontWeight = if (isSelected || count > 0) FontWeight.SemiBold else FontWeight.Normal
+                                        text = "($count)",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = MonoCodeFontFamily
                                         ),
                                         color = if (isSelected) {
-                                            MaterialTheme.colorScheme.onPrimary
+                                            MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.88f)
                                         } else {
-                                            MaterialTheme.colorScheme.onSurface
-                                        }
+                                            MaterialTheme.colorScheme.primary
+                                        },
+                                        maxLines = 1
                                     )
-                                    if (count > 0) {
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(
-                                            text = "($count)",
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontFamily = MonoCodeFontFamily
-                                            ),
-                                            color = if (isSelected) {
-                                                MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.88f)
-                                            } else {
-                                                MaterialTheme.colorScheme.primary
-                                            }
-                                        )
-                                    }
                                 }
                             }
                         }

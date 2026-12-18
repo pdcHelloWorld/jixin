@@ -108,6 +108,16 @@ data class ProvinceBreakdownItem(
 )
 
 @Immutable
+data class AnalyticsScanProgress(
+    val statusText: String = "",
+    val scannedPages: Int = 0,
+    val totalPages: Int = 0,
+    val collectedCount: Int = 0,
+    val reachedDateLabel: String = "",
+    val progressFraction: Float? = null
+)
+
+@Immutable
 data class AnalyticsUiState(
     val selectedTimeRange: AnalyticsTimeRange = AnalyticsTimeRanges.forPreset(AnalyticsTimePreset.LAST_7_DAYS),
     val selectedRegion: AnalyticsRegionFilter = AnalyticsRegionFilter.All,
@@ -117,7 +127,7 @@ data class AnalyticsUiState(
     val showCustomTimeSheet: Boolean = false,
     val showProvincePicker: Boolean = false,
     val isLoading: Boolean = false,
-    val loadingStatusText: String = "",
+    val scanProgress: AnalyticsScanProgress = AnalyticsScanProgress(),
     val errorMessage: String? = null,
     val lastFetchedAtMs: Long? = null,
     val hasLoadedOnce: Boolean = false,
