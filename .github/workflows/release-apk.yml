@@ -11,11 +11,11 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: '发布版本标签（留空则自动读取 app/build.gradle.kts 中的 versionName，例如 v1.0.1）'
+        description: '发布版本标签（留空则自动读取 app/build.gradle.kts 中的 versionName，例如 v1.1.0）'
         required: false
         default: ''
       release_notes:
-        description: '更新日志说明（可选，留空自动生成提交记录）'
+        description: '更新日志说明（可选，留空自动读取 RELEASE_NOTES.md 对应版本内容）'
         required: false
         default: ''
 
@@ -31,11 +31,13 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Resolve release tag
+      - name: Resolve release tag & signing mode
         id: meta
         env:
           GH_TOKEN: ${{ github.token }}
           INPUT_TAG: ${{ inputs.tag_name }}
+          HAS_RELEASE_SECRET: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' && secrets.RELEASE_STORE_PASSWORD != '' && secrets.RELEASE_KEY_PASSWORD != '' }}
+          HAS_DEBUG_SECRET: ${{ secrets.DEBUG_KEYSTORE_BASE64 != '' }}
         run: |
           VERSION_NAME=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
           if [ -z "$VERSION_NAME" ]; then
@@ -63,10 +65,16 @@ jobs:
             fi
           fi
 
+          USE_CACHE_KEYSTORE="false"
+          if [ "$HAS_RELEASE_SECRET" != "true" ] && [ "$HAS_DEBUG_SECRET" != "true" ] && [ ! -f debug.keystore.base64 ]; then
+            USE_CACHE_KEYSTORE="true"
+          fi
+
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "should_release=${SHOULD_RELEASE}" >> "$GITHUB_OUTPUT"
-          echo "Resolved tag=${TAG}, version_name=${VERSION_NAME}, should_release=${SHOULD_RELEASE}"
+          echo "use_cache_keystore=${USE_CACHE_KEYSTORE}" >> "$GITHUB_OUTPUT"
+          echo "Resolved tag=${TAG}, version_name=${VERSION_NAME}, should_release=${SHOULD_RELEASE}, use_cache_keystore=${USE_CACHE_KEYSTORE}"
 
       - name: Set up JDK 17
         if: steps.meta.outputs.should_release == 'true'
@@ -79,6 +87,13 @@ jobs:
         if: steps.meta.outputs.should_release == 'true'
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Restore cached CI debug keystore (for consistent signing between runs)
+        if: steps.meta.outputs.should_release == 'true' && steps.meta.outputs.use_cache_keystore == 'true'
+        uses: actions/cache@v4
+        with:
+          path: debug.keystore
+          key: android-ci-debug-keystore-v1
+
       - name: Ensure Gradle wrapper is executable
         if: steps.meta.outputs.should_release == 'true'
         run: chmod +x gradlew
@@ -90,6 +105,7 @@ jobs:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [ ! -f .env ] && [ -f .env.example ]; then
             cp .env.example .env
@@ -99,26 +115,40 @@ jobs:
           mkdir -p dist
 
           if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
-            echo "Building signed Release APK (R8 minified)..."
+            echo "Building signed Release APK (R8 minified) with RELEASE_KEYSTORE_BASE64 secret..."
             echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
             export KEYSTORE_PATH="${GITHUB_WORKSPACE}/my-upload-key.jks"
             ./gradlew :app:assembleRelease --no-daemon
             APK_SRC=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
-            BUILD_VARIANT="Release"
+            BUILD_VARIANT="Release (固定正式签名)"
+            SIGNING_SOURCE="GitHub Secret RELEASE_KEYSTORE_BASE64"
+            KEYSTORE_FILE="$KEYSTORE_PATH"
+            KEYSTORE_PASS="$STORE_PASSWORD"
           else
-            echo "Building APK with repo debug.keystore.base64 (signature-compatible with AI Studio builds)..."
-            if [ -f debug.keystore.base64 ]; then
+            if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+              echo "Decoding DEBUG_KEYSTORE_BASE64 secret to debug.keystore (permanent consistent signature)..."
+              echo "$DEBUG_KEYSTORE_BASE64" | base64 -d > debug.keystore
+              SIGNING_SOURCE="GitHub Secret DEBUG_KEYSTORE_BASE64 (永久一致签名)"
+            elif [ -f debug.keystore.base64 ]; then
+              echo "Decoding repo debug.keystore.base64 to debug.keystore..."
               base64 -d debug.keystore.base64 > debug.keystore
-            elif [ ! -f debug.keystore ]; then
-              echo "debug.keystore.base64 not found, generating temporary debug.keystore..."
+              SIGNING_SOURCE="仓库根目录 debug.keystore.base64 (与 AI Studio 一致)"
+            elif [ -f debug.keystore ]; then
+              echo "Reusing cached CI debug.keystore for consistent signing..."
+              SIGNING_SOURCE="GitHub Actions Cache 复用签名（建议配置 DEBUG_KEYSTORE_BASE64 Secret 永久固化）"
+            else
+              echo "Generating initial CI debug.keystore via keytool (will be cached for subsequent runs)..."
               keytool -genkeypair -v -keystore debug.keystore \
                 -storepass android -alias androiddebugkey -keypass android \
                 -keyalg RSA -keysize 2048 -validity 10000 \
                 -dname "CN=Android Debug,O=Android,C=US"
+              SIGNING_SOURCE="首次自动生成并已缓存（建议配置 DEBUG_KEYSTORE_BASE64 Secret 永久固化）"
             fi
             ./gradlew :app:assembleDebug --no-daemon
             APK_SRC=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
-            BUILD_VARIANT="Debug (统一签名)"
+            BUILD_VARIANT="Debug"
+            KEYSTORE_FILE="debug.keystore"
+            KEYSTORE_PASS="android"
           fi
 
           if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then
@@ -126,19 +156,75 @@ jobs:
             exit 1
           fi
 
+          CERT_SHA256=$(keytool -list -v -keystore "$KEYSTORE_FILE" -storepass "$KEYSTORE_PASS" 2>/dev/null | grep -m1 'SHA256:' | sed 's/.*SHA256:[[:space:]]*//')
           APK_OUT="dist/youxin-orders-${TAG}.apk"
           cp "$APK_SRC" "$APK_OUT"
+
+          {
+            echo "### 构建与签名信息"
+            echo "- 版本标签：\`${TAG}\`"
+            echo "- 构建类型：${BUILD_VARIANT}"
+            echo "- 签名来源：${SIGNING_SOURCE}"
+            echo "- 签名 SHA-256：\`${CERT_SHA256:-unknown}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
           echo "apk_path=${APK_OUT}" >> "$GITHUB_OUTPUT"
           echo "build_variant=${BUILD_VARIANT}" >> "$GITHUB_OUTPUT"
           ls -lh "$APK_OUT"
 
-      - name: Publish GitHub Release
+      - name: Extract release notes
         if: steps.meta.outputs.should_release == 'true'
+        id: notes
+        env:
+          INPUT_NOTES: ${{ inputs.release_notes }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          mkdir -p dist
+          NOTES_FILE="dist/release-notes.md"
+          : > "$NOTES_FILE"
+
+          if [ -n "$INPUT_NOTES" ]; then
+            printf '%s\n' "$INPUT_NOTES" > "$NOTES_FILE"
+          elif [ -f RELEASE_NOTES.md ]; then
+            awk -v tag="## ${TAG}" '
+              $0 == tag { found=1; next }
+              found && /^## / { exit }
+              found { print }
+            ' RELEASE_NOTES.md > "$NOTES_FILE"
+
+            # Fallback to the first ## section if exact tag heading is not found
+            if [ ! -s "$NOTES_FILE" ]; then
+              awk '
+                /^## / { if (found) exit; found=1; next }
+                found { print }
+              ' RELEASE_NOTES.md > "$NOTES_FILE"
+            fi
+          fi
+
+          if [ -s "$NOTES_FILE" ]; then
+            echo "has_notes=true" >> "$GITHUB_OUTPUT"
+            echo "notes_file=${NOTES_FILE}" >> "$GITHUB_OUTPUT"
+            cat "$NOTES_FILE"
+          else
+            echo "has_notes=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish GitHub Release (with release notes)
+        if: steps.meta.outputs.should_release == 'true' && steps.notes.outputs.has_notes == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: "邮信订单 ${{ steps.meta.outputs.tag }}"
-          body: ${{ inputs.release_notes }}
-          generate_release_notes: ${{ inputs.release_notes == '' }}
+          body_path: ${{ steps.notes.outputs.notes_file }}
+          make_latest: true
+          files: ${{ steps.build.outputs.apk_path }}
+
+      - name: Publish GitHub Release (auto-generated notes fallback)
+        if: steps.meta.outputs.should_release == 'true' && steps.notes.outputs.has_notes != 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "邮信订单 ${{ steps.meta.outputs.tag }}"
+          generate_release_notes: true
           make_latest: true
           files: ${{ steps.build.outputs.apk_path }}

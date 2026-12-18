@@ -35,6 +35,16 @@ object OrderJsonParser {
         return value.orEmpty().replace(Regex("""\s+"""), "").trim()
     }
 
+    fun isAwaitingShipmentStatus(statusName: String?): Boolean {
+        val normalized = normalizeText(statusName)
+        return normalized == "待发货" || normalized.contains("待发货")
+    }
+
+    fun isPreparingStatus(statusName: String?): Boolean {
+        val normalized = normalizeText(statusName)
+        return normalized == "准备中" || normalized.contains("准备")
+    }
+
     fun isGuangdongProvince(province: String): Boolean {
         val normalized = normalizeText(province)
         return normalized == TARGET_PROVINCE || normalized == "广东"
@@ -192,12 +202,25 @@ object OrderJsonParser {
         val normalizedStatusName = normalizeText(statusName)
         val normalizedStatusCode = normalizeText(rawStatusCode)
         val isShipped = normalizedStatusCode == "3" || normalizedStatusName == "已发货"
-        val isPending = normalizedStatusName == "待发货" ||
-            normalizedStatusName == "准备中" ||
-            normalizedStatusName.contains("待发货") ||
-            (!isShipped && normalizedStatusName != "已完成" && normalizedStatusName != "已收货" &&
-                normalizedStatusName != "待付款" && normalizedStatusName != "已取消" &&
-                normalizedStatusName != "已退款" && (normalizedStatusCode == "1" || normalizedStatusCode == "2"))
+        val isAwaitingShipment = isAwaitingShipmentStatus(statusName)
+        val isPreparing = isPreparingStatus(statusName)
+        val isExcludedFromPending = isShipped ||
+            normalizedStatusName.contains("已完成") ||
+            normalizedStatusName.contains("已收货") ||
+            normalizedStatusName.contains("已签收") ||
+            normalizedStatusName.contains("待付款") ||
+            normalizedStatusName.contains("待支付") ||
+            normalizedStatusName.contains("未付款") ||
+            normalizedStatusName.contains("未支付") ||
+            normalizedStatusName.contains("已取消") ||
+            normalizedStatusName.contains("已关闭") ||
+            normalizedStatusName.contains("已退款") ||
+            normalizedStatusName.contains("退款")
+        val isPending = !isExcludedFromPending && (
+            isAwaitingShipment ||
+                isPreparing ||
+                (rawStatusName.isBlank() && (normalizedStatusCode == "1" || normalizedStatusCode == "2"))
+            )
 
         val parsedLogistics = extractLogisticsFromObject(row)
 

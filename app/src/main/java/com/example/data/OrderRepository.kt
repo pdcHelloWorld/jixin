@@ -19,6 +19,11 @@ data class StatusQuerySpec(
     val isUnfilteredFallback: Boolean = false
 )
 
+private data class PendingQueryPlan(
+    val specs: List<StatusQuerySpec>,
+    val preloadedMatches: List<OrderItem> = emptyList()
+)
+
 data class CachedScopeOrders(
     val fetchedAtMs: Long,
     val windowStartMs: Long?,
@@ -47,7 +52,10 @@ class OrderRepository(
     private val detailCache = ConcurrentHashMap<String, com.example.model.OrderDetail>()
 
     @Volatile
-    private var resolvedPendingSpec: StatusQuerySpec? = null
+    private var resolvedAwaitingSpec: StatusQuerySpec? = null
+
+    @Volatile
+    private var resolvedPreparingSpec: StatusQuerySpec? = null
 
     @Volatile
     private var resolvedShippedSpec: StatusQuerySpec? = null
@@ -108,7 +116,8 @@ class OrderRepository(
 
     fun invalidateAllCaches() {
         scopeCache.clear()
-        resolvedPendingSpec = null
+        resolvedAwaitingSpec = null
+        resolvedPreparingSpec = null
         resolvedShippedSpec = null
     }
 
@@ -153,17 +162,15 @@ class OrderRepository(
         val windowStartMs = if (tab == OrderTab.RECENT_SHIPPED) nowMs - QUICK_SHIPPED_WINDOW_MS else null
         val windowEndMs = if (tab == OrderTab.RECENT_SHIPPED) nowMs else null
 
-        val querySpec = when (tab) {
-            OrderTab.PENDING_SHIPMENT -> resolvePendingQuerySpec(session)
-            OrderTab.RECENT_SHIPPED -> resolveShippedQuerySpec(session)
+        val queryPlan = when (tab) {
+            OrderTab.PENDING_SHIPMENT -> resolvePendingQueryPlan(session)
+            OrderTab.RECENT_SHIPPED -> PendingQueryPlan(specs = listOf(resolveShippedQuerySpec(session)))
         }
 
         val matched = mutableListOf<OrderItem>()
+        val seenKeys = HashSet<String>()
         var activeScopeMatchedCount = 0
         var activeScopeAmount = 0.0
-        var fetchedRows = 0
-        var sourceCount = 0
-        var sourcePages = 0
 
         fun acceptRow(row: OrderItem): Boolean {
             val matchesTabStatus = when (tab) {
@@ -180,100 +187,119 @@ class OrderRepository(
             return true
         }
 
-        fun processPage(pageNo: Int, page: ParsedOrderPage): Boolean {
-            if (page.isAuthError) {
-                throw AuthExpiredException(page.msg.ifBlank { "登录状态已过期" })
+        fun recordRow(row: OrderItem) {
+            if (!acceptRow(row)) return
+            val key = row.id.ifBlank { "${row.createTimeText}_${row.senderName}_${row.receiverName}" }
+            if (!seenKeys.add(key)) return
+            matched.add(row)
+            if (OrderJsonParser.matchesProvinceScope(row.province, activeProvinceScope)) {
+                activeScopeMatchedCount++
+                activeScopeAmount += row.price
             }
-            if (page.code != 1) {
-                throw IllegalStateException(page.msg.ifBlank { "订单接口返回错误" })
-            }
-            if (sourceCount == 0 && page.count > 0) {
-                sourceCount = page.count
-                sourcePages = ceil(sourceCount.toDouble() / FETCH_PAGE_SIZE).toInt()
-            }
-            fetchedRows += page.orders.size
-
-            for (row in page.orders) {
-                if (acceptRow(row)) {
-                    matched.add(row)
-                    if (OrderJsonParser.matchesProvinceScope(row.province, activeProvinceScope)) {
-                        activeScopeMatchedCount++
-                        activeScopeAmount += row.price
-                    }
-                }
-            }
-
-            val totalPagesLabel = if (sourcePages > 0) "$sourcePages" else "?"
-            val scopeLabel = if (activeProvinceScope == ProvinceScope.GUANGDONG) "广东省" else "非广东省"
-            onProgress(
-                ScanProgress(
-                    currentPage = pageNo,
-                    totalPages = sourcePages,
-                    matchedCount = activeScopeMatchedCount,
-                    totalAmount = activeScopeAmount,
-                    statusText = "正在扫描 $pageNo/$totalPagesLabel 页 · $scopeLabel $activeScopeMatchedCount 单"
-                )
-            )
-
-            if (page.orders.isEmpty()) return true
-            if (sourceCount > 0 && fetchedRows >= sourceCount) return true
-            if (page.orders.size < FETCH_PAGE_SIZE) return true
-
-            if (windowStartMs != null) {
-                val oldestCreatedAt = page.orders.lastOrNull()?.createTimeMs
-                if (oldestCreatedAt != null && oldestCreatedAt < windowStartMs) {
-                    return true
-                }
-            }
-            return false
         }
 
-        coroutineContext.ensureActive()
-        onProgress(ScanProgress(currentPage = 1, statusText = "正在连接订单列表…"))
-        val firstPage = apiClient.fetchOrderListPage(
-            pageNo = 1,
-            pageSize = FETCH_PAGE_SIZE,
-            orderStatus = querySpec.orderStatus,
-            statusName = querySpec.statusName,
-            token = session.token,
-            cookies = session.cookies,
-            apiPrefix = session.apiPrefix
-        )
-        var shouldStop = processPage(1, firstPage)
+        // Seed any preloaded matches discovered during self-calibration (deduped automatically)
+        queryPlan.preloadedMatches.forEach(::recordRow)
 
-        var nextBatchStart = 2
-        while (!shouldStop && nextBatchStart <= MAX_SOURCE_PAGES) {
-            coroutineContext.ensureActive()
-            val maxKnown = if (sourcePages > 0) sourcePages else MAX_SOURCE_PAGES
-            val batchEnd = min(
-                min(nextBatchStart + SOURCE_FETCH_CONCURRENCY - 1, maxKnown),
-                MAX_SOURCE_PAGES
-            )
-            val pagesToFetch = (nextBatchStart..batchEnd).toList()
+        val scopeLabel = if (activeProvinceScope == ProvinceScope.GUANGDONG) "广东省" else "非广东省"
+        val multiSpec = queryPlan.specs.size > 1
 
-            val batchResults = coroutineScope {
-                pagesToFetch.map { pageNo ->
-                    async {
-                        pageNo to apiClient.fetchOrderListPage(
-                            pageNo = pageNo,
-                            pageSize = FETCH_PAGE_SIZE,
-                            orderStatus = querySpec.orderStatus,
-                            statusName = querySpec.statusName,
-                            token = session.token,
-                            cookies = session.cookies,
-                            apiPrefix = session.apiPrefix
-                        )
-                    }
-                }.awaitAll()
-            }
+        for ((specIdx, querySpec) in queryPlan.specs.withIndex()) {
+            var fetchedRows = 0
+            var sourceCount = 0
+            var sourcePages = 0
 
-            for ((pageNo, page) in batchResults) {
-                if (processPage(pageNo, page)) {
-                    shouldStop = true
-                    break
+            fun processPage(pageNo: Int, page: ParsedOrderPage): Boolean {
+                if (page.isAuthError) {
+                    throw AuthExpiredException(page.msg.ifBlank { "登录状态已过期" })
                 }
+                if (page.code != 1) {
+                    throw IllegalStateException(page.msg.ifBlank { "订单接口返回错误" })
+                }
+                if (sourceCount == 0 && page.count > 0) {
+                    sourceCount = page.count
+                    sourcePages = ceil(sourceCount.toDouble() / FETCH_PAGE_SIZE).toInt()
+                }
+                fetchedRows += page.orders.size
+
+                for (row in page.orders) {
+                    recordRow(row)
+                }
+
+                val totalPagesLabel = if (sourcePages > 0) "$sourcePages" else "?"
+                val specSuffix = if (multiSpec) " (${specIdx + 1}/${queryPlan.specs.size})" else ""
+                onProgress(
+                    ScanProgress(
+                        currentPage = pageNo,
+                        totalPages = sourcePages,
+                        matchedCount = activeScopeMatchedCount,
+                        totalAmount = activeScopeAmount,
+                        statusText = "正在扫描 $pageNo/$totalPagesLabel 页$specSuffix · $scopeLabel $activeScopeMatchedCount 单"
+                    )
+                )
+
+                if (page.orders.isEmpty()) return true
+                if (sourceCount > 0 && fetchedRows >= sourceCount) return true
+                if (page.orders.size < FETCH_PAGE_SIZE) return true
+
+                if (windowStartMs != null) {
+                    val oldestCreatedAt = page.orders.lastOrNull()?.createTimeMs
+                    if (oldestCreatedAt != null && oldestCreatedAt < windowStartMs) {
+                        return true
+                    }
+                }
+                return false
             }
-            nextBatchStart = batchEnd + 1
+
+            coroutineContext.ensureActive()
+            if (specIdx == 0) {
+                onProgress(ScanProgress(currentPage = 1, statusText = "正在连接订单列表…"))
+            }
+            val firstPage = apiClient.fetchOrderListPage(
+                pageNo = 1,
+                pageSize = FETCH_PAGE_SIZE,
+                orderStatus = querySpec.orderStatus,
+                statusName = querySpec.statusName,
+                token = session.token,
+                cookies = session.cookies,
+                apiPrefix = session.apiPrefix
+            )
+            var shouldStop = processPage(1, firstPage)
+
+            var nextBatchStart = 2
+            while (!shouldStop && nextBatchStart <= MAX_SOURCE_PAGES) {
+                coroutineContext.ensureActive()
+                val maxKnown = if (sourcePages > 0) sourcePages else MAX_SOURCE_PAGES
+                val batchEnd = min(
+                    min(nextBatchStart + SOURCE_FETCH_CONCURRENCY - 1, maxKnown),
+                    MAX_SOURCE_PAGES
+                )
+                val pagesToFetch = (nextBatchStart..batchEnd).toList()
+
+                val batchResults = coroutineScope {
+                    pagesToFetch.map { pageNo ->
+                        async {
+                            pageNo to apiClient.fetchOrderListPage(
+                                pageNo = pageNo,
+                                pageSize = FETCH_PAGE_SIZE,
+                                orderStatus = querySpec.orderStatus,
+                                statusName = querySpec.statusName,
+                                token = session.token,
+                                cookies = session.cookies,
+                                apiPrefix = session.apiPrefix
+                            )
+                        }
+                    }.awaitAll()
+                }
+
+                for ((pageNo, page) in batchResults) {
+                    if (processPage(pageNo, page)) {
+                        shouldStop = true
+                        break
+                    }
+                }
+                nextBatchStart = batchEnd + 1
+            }
         }
 
         // Deduplicate by order ID while preserving server newest-first order
@@ -461,50 +487,226 @@ class OrderRepository(
     }
 
     /**
-     * Self-calibrates the backend filter parameter for "待发货" (probes order_status=2, status_name=待发货, order_status=1).
+     * Self-calibrates the backend filter parameters for BOTH "待发货" and "准备中" orders so the
+     * 待发货 tab always displays both awaiting-shipment and preparing orders with their exact
+     * original status names preserved.
      */
-    private suspend fun resolvePendingQuerySpec(session: StoredSession): StatusQuerySpec {
-        resolvedPendingSpec?.let { return it }
+    private suspend fun resolvePendingQueryPlan(session: StoredSession): PendingQueryPlan {
+        val cachedAwaiting = resolvedAwaitingSpec
+        val cachedPreparing = resolvedPreparingSpec
+        if (cachedAwaiting != null && cachedPreparing != null) {
+            return PendingQueryPlan(specs = listOf(cachedAwaiting, cachedPreparing).distinct())
+        }
 
-        val candidates = listOf(
-            StatusQuerySpec(orderStatus = "2", statusName = ""),
-            StatusQuerySpec(orderStatus = "", statusName = "待发货"),
-            StatusQuerySpec(orderStatus = "1", statusName = "")
-        )
+        val preloadedMatches = mutableListOf<OrderItem>()
+        var awaitingSpec = cachedAwaiting
+        var preparingSpec = cachedPreparing
+        var sawEmptyAwaitingFilter = false
+        var sawEmptyPreparingFilter = false
 
-        var emptyMatchedCandidate: StatusQuerySpec? = null
-        for (candidate in candidates) {
-            val probe = apiClient.fetchOrderListPage(
-                pageNo = 1,
-                pageSize = 20,
-                orderStatus = candidate.orderStatus,
-                statusName = candidate.statusName,
-                token = session.token,
-                cookies = session.cookies,
-                apiPrefix = session.apiPrefix
+        // 1) Resolve "待发货" spec if not yet locked
+        if (awaitingSpec == null) {
+            val awaitingCandidates = listOf(
+                StatusQuerySpec(orderStatus = "2", statusName = ""),
+                StatusQuerySpec(orderStatus = "", statusName = "待发货"),
+                StatusQuerySpec(orderStatus = "1", statusName = "")
             )
-            if (probe.isAuthError) {
-                throw AuthExpiredException(probe.msg.ifBlank { "登录已失效" })
-            }
-            if (probe.code != 1) continue
-            if (probe.orders.isNotEmpty() && probe.orders.all { it.isPending }) {
-                resolvedPendingSpec = candidate
-                return candidate
-            }
-            if (probe.orders.isEmpty() && emptyMatchedCandidate == null) {
-                emptyMatchedCandidate = candidate
+            for (candidate in awaitingCandidates) {
+                val probe = apiClient.fetchOrderListPage(
+                    pageNo = 1,
+                    pageSize = 20,
+                    orderStatus = candidate.orderStatus,
+                    statusName = candidate.statusName,
+                    token = session.token,
+                    cookies = session.cookies,
+                    apiPrefix = session.apiPrefix
+                )
+                if (probe.isAuthError) {
+                    throw AuthExpiredException(probe.msg.ifBlank { "登录已失效" })
+                }
+                if (probe.code != 1) continue
+                if (probe.orders.isNotEmpty()) {
+                    when {
+                        probe.orders.all { OrderJsonParser.isAwaitingShipmentStatus(it.statusName) } -> {
+                            awaitingSpec = candidate
+                            resolvedAwaitingSpec = candidate
+                            break
+                        }
+                        probe.orders.all { OrderJsonParser.isPreparingStatus(it.statusName) } -> {
+                            if (preparingSpec == null) {
+                                preparingSpec = candidate
+                                resolvedPreparingSpec = candidate
+                            }
+                        }
+                        probe.orders.all { it.isPending } -> {
+                            // Single backend filter already includes both 待发货 and 准备中
+                            awaitingSpec = candidate
+                            preparingSpec = candidate
+                            resolvedAwaitingSpec = candidate
+                            resolvedPreparingSpec = candidate
+                            break
+                        }
+                    }
+                } else {
+                    sawEmptyAwaitingFilter = true
+                }
             }
         }
 
-        // If all probes returned 0 rows (e.g., genuinely no pending orders right now) or mixed rows,
-        // fall back cleanly to the first empty candidate or unfiltered scan with strict client-side filtering.
-        val fallback = emptyMatchedCandidate ?: StatusQuerySpec(
-            orderStatus = "",
-            statusName = "",
-            isUnfilteredFallback = true
+        // 2) Resolve "准备中" spec in parallel (also inspects recent unfiltered orders to auto-detect custom status codes)
+        if (preparingSpec == null || awaitingSpec == null) {
+            val preparingCandidates = listOf(
+                StatusQuerySpec(orderStatus = "", statusName = "准备中"),
+                StatusQuerySpec(orderStatus = "1", statusName = ""),
+                StatusQuerySpec(orderStatus = "2", statusName = ""),
+                StatusQuerySpec(orderStatus = "4", statusName = ""),
+                StatusQuerySpec(orderStatus = "6", statusName = ""),
+                StatusQuerySpec(orderStatus = "7", statusName = ""),
+                StatusQuerySpec(orderStatus = "0", statusName = "")
+            ).filter { it != awaitingSpec }
+
+            val (candidateResults, unfilteredProbe) = coroutineScope {
+                val candidateDeferreds = preparingCandidates.map { candidate ->
+                    async {
+                        candidate to runCatching {
+                            apiClient.fetchOrderListPage(
+                                pageNo = 1,
+                                pageSize = 20,
+                                orderStatus = candidate.orderStatus,
+                                statusName = candidate.statusName,
+                                token = session.token,
+                                cookies = session.cookies,
+                                apiPrefix = session.apiPrefix
+                            )
+                        }.getOrNull()
+                    }
+                }
+                val unfilteredDeferred = async {
+                    runCatching {
+                        apiClient.fetchOrderListPage(
+                            pageNo = 1,
+                            pageSize = 100,
+                            orderStatus = "",
+                            statusName = "",
+                            token = session.token,
+                            cookies = session.cookies,
+                            apiPrefix = session.apiPrefix
+                        )
+                    }.getOrNull()
+                }
+                candidateDeferreds.awaitAll() to unfilteredDeferred.await()
+            }
+
+            if (unfilteredProbe?.isAuthError == true) {
+                throw AuthExpiredException(unfilteredProbe.msg.ifBlank { "登录已失效" })
+            }
+            for ((_, probe) in candidateResults) {
+                if (probe?.isAuthError == true) {
+                    throw AuthExpiredException(probe.msg.ifBlank { "登录已失效" })
+                }
+            }
+
+            for ((candidate, probe) in candidateResults) {
+                if (probe == null || probe.code != 1) continue
+                if (probe.orders.isNotEmpty()) {
+                    if (preparingSpec == null && probe.orders.all { OrderJsonParser.isPreparingStatus(it.statusName) }) {
+                        preparingSpec = candidate
+                        resolvedPreparingSpec = candidate
+                    } else if (awaitingSpec == null && probe.orders.all { OrderJsonParser.isAwaitingShipmentStatus(it.statusName) }) {
+                        awaitingSpec = candidate
+                        resolvedAwaitingSpec = candidate
+                    } else if (preparingSpec == null && probe.orders.all { it.isPending }) {
+                        preparingSpec = candidate
+                        resolvedPreparingSpec = candidate
+                    }
+                } else if (candidate.statusName == "准备中") {
+                    sawEmptyPreparingFilter = true
+                }
+            }
+
+            if (unfilteredProbe != null && unfilteredProbe.code == 1) {
+                val unfilteredPending = unfilteredProbe.orders.filter { it.isPending }
+                preloadedMatches.addAll(unfilteredPending)
+
+                // If "准备中" exists in recent orders with a non-standard order_status code, lock onto it directly
+                if (preparingSpec == null) {
+                    val discoveredPreparingCode = unfilteredPending
+                        .firstOrNull { OrderJsonParser.isPreparingStatus(it.statusName) && it.orderStatusCode.isNotBlank() }
+                        ?.orderStatusCode
+                    if (!discoveredPreparingCode.isNullOrBlank()) {
+                        val discoveredSpec = StatusQuerySpec(orderStatus = discoveredPreparingCode, statusName = "")
+                        val verify = runCatching {
+                            apiClient.fetchOrderListPage(
+                                pageNo = 1,
+                                pageSize = 20,
+                                orderStatus = discoveredSpec.orderStatus,
+                                statusName = "",
+                                token = session.token,
+                                cookies = session.cookies,
+                                apiPrefix = session.apiPrefix
+                            )
+                        }.getOrNull()
+                        if (verify != null && verify.code == 1 && verify.orders.isNotEmpty() &&
+                            verify.orders.all { OrderJsonParser.isPreparingStatus(it.statusName) || it.isPending }
+                        ) {
+                            preparingSpec = discoveredSpec
+                            resolvedPreparingSpec = discoveredSpec
+                        }
+                    }
+                }
+
+                // Likewise for "待发货" if it wasn't matched yet
+                if (awaitingSpec == null) {
+                    val discoveredAwaitingCode = unfilteredPending
+                        .firstOrNull { OrderJsonParser.isAwaitingShipmentStatus(it.statusName) && it.orderStatusCode.isNotBlank() }
+                        ?.orderStatusCode
+                    if (!discoveredAwaitingCode.isNullOrBlank()) {
+                        val discoveredSpec = StatusQuerySpec(orderStatus = discoveredAwaitingCode, statusName = "")
+                        val verify = runCatching {
+                            apiClient.fetchOrderListPage(
+                                pageNo = 1,
+                                pageSize = 20,
+                                orderStatus = discoveredSpec.orderStatus,
+                                statusName = "",
+                                token = session.token,
+                                cookies = session.cookies,
+                                apiPrefix = session.apiPrefix
+                            )
+                        }.getOrNull()
+                        if (verify != null && verify.code == 1 && verify.orders.isNotEmpty() &&
+                            verify.orders.all { OrderJsonParser.isAwaitingShipmentStatus(it.statusName) || it.isPending }
+                        ) {
+                            awaitingSpec = discoveredSpec
+                            resolvedAwaitingSpec = discoveredSpec
+                        }
+                    }
+                }
+            }
+        }
+
+        val specs = buildList {
+            awaitingSpec?.let(::add)
+            preparingSpec?.let(::add)
+        }.distinct()
+
+        if (specs.isNotEmpty()) {
+            return PendingQueryPlan(specs = specs, preloadedMatches = preloadedMatches)
+        }
+
+        if (sawEmptyAwaitingFilter && sawEmptyPreparingFilter && preloadedMatches.isEmpty()) {
+            return PendingQueryPlan(specs = emptyList(), preloadedMatches = emptyList())
+        }
+
+        return PendingQueryPlan(
+            specs = listOf(
+                StatusQuerySpec(
+                    orderStatus = "",
+                    statusName = "",
+                    isUnfilteredFallback = true
+                )
+            ),
+            preloadedMatches = preloadedMatches
         )
-        resolvedPendingSpec = fallback
-        return fallback
     }
 
     fun getCachedLogisticsSnapshot(): Map<String, List<String>> {
