@@ -56,6 +56,9 @@ class OrderApiClient {
         .followRedirects(true)
         .build()
 
+    val baseClient: OkHttpClient
+        get() = client
+
     /**
      * Evicts idle pooled TCP connections (useful when resuming from background or before a manual retry).
      */

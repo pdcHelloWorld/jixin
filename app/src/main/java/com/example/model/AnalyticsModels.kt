@@ -1,10 +1,7 @@
 package com.example.model
 
 import androidx.compose.runtime.Immutable
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
-import java.util.Locale
+import com.example.util.BeijingTime
 
 @Immutable
 sealed interface AnalyticsRegionFilter {
@@ -175,21 +172,11 @@ data class AnalyticsUiState(
 )
 
 object AnalyticsTimeRanges {
-    private const val DAY_MS = 24L * 60L * 60L * 1000L
-    private const val HOUR_MS = 60L * 60L * 1000L
-
-    private val mdFormatter = ThreadLocal.withInitial {
-        SimpleDateFormat("MM-dd", Locale.CHINA)
-    }
-    private val ymdFormatter = ThreadLocal.withInitial {
-        SimpleDateFormat("yy-MM-dd", Locale.CHINA)
-    }
-    private val mdHourFormatter = ThreadLocal.withInitial {
-        SimpleDateFormat("MM-dd HH:00", Locale.CHINA)
-    }
+    private const val DAY_MS = BeijingTime.DAY_MS
+    private const val HOUR_MS = BeijingTime.HOUR_MS
 
     fun forPreset(preset: AnalyticsTimePreset, nowMs: Long = System.currentTimeMillis()): AnalyticsTimeRange {
-        val todayStart = startOfDay(nowMs)
+        val todayStart = BeijingTime.startOfDayMs(nowMs)
         return when (preset) {
             AnalyticsTimePreset.TODAY -> {
                 AnalyticsTimeRange(
@@ -197,7 +184,7 @@ object AnalyticsTimeRanges {
                     startMs = todayStart,
                     endMs = nowMs,
                     label = "今天",
-                    spanDescription = "${formatMd(todayStart)} 00:00 至今"
+                    spanDescription = "${BeijingTime.formatMd(todayStart)} 00:00 至今"
                 )
             }
             AnalyticsTimePreset.YESTERDAY -> {
@@ -208,7 +195,7 @@ object AnalyticsTimeRanges {
                     startMs = start,
                     endMs = end,
                     label = "昨天",
-                    spanDescription = "${formatMd(start)} 全天"
+                    spanDescription = "${BeijingTime.formatMd(start)} 全天"
                 )
             }
             AnalyticsTimePreset.LAST_3_DAYS -> {
@@ -218,7 +205,7 @@ object AnalyticsTimeRanges {
                     startMs = start,
                     endMs = nowMs,
                     label = "近3天",
-                    spanDescription = "${formatMd(start)} ~ ${formatMd(nowMs)}"
+                    spanDescription = "${BeijingTime.formatMd(start)} ~ ${BeijingTime.formatMd(nowMs)}"
                 )
             }
             AnalyticsTimePreset.LAST_7_DAYS -> {
@@ -228,7 +215,7 @@ object AnalyticsTimeRanges {
                     startMs = start,
                     endMs = nowMs,
                     label = "近7天",
-                    spanDescription = "${formatMd(start)} ~ ${formatMd(nowMs)}"
+                    spanDescription = "${BeijingTime.formatMd(start)} ~ ${BeijingTime.formatMd(nowMs)}"
                 )
             }
             AnalyticsTimePreset.LAST_30_DAYS -> {
@@ -238,55 +225,47 @@ object AnalyticsTimeRanges {
                     startMs = start,
                     endMs = nowMs,
                     label = "近30天",
-                    spanDescription = "${formatMd(start)} ~ ${formatMd(nowMs)}"
+                    spanDescription = "${BeijingTime.formatMd(start)} ~ ${BeijingTime.formatMd(nowMs)}"
                 )
             }
             AnalyticsTimePreset.THIS_MONTH -> {
-                val cal = Calendar.getInstance().apply {
-                    timeInMillis = nowMs
-                    set(Calendar.DAY_OF_MONTH, 1)
-                    set(Calendar.HOUR_OF_DAY, 0)
-                    set(Calendar.MINUTE, 0)
-                    set(Calendar.SECOND, 0)
-                    set(Calendar.MILLISECOND, 0)
-                }
-                val start = cal.timeInMillis
+                val start = BeijingTime.startOfMonthMs(nowMs)
                 AnalyticsTimeRange(
                     preset = preset,
                     startMs = start,
                     endMs = nowMs,
                     label = "本月",
-                    spanDescription = "${formatMd(start)} ~ ${formatMd(nowMs)}"
+                    spanDescription = "${BeijingTime.formatMd(start)} ~ ${BeijingTime.formatMd(nowMs)}"
                 )
             }
             AnalyticsTimePreset.LAST_3_MONTHS -> {
-                val start = shiftMonthsStartOfDay(nowMs, -3)
+                val start = BeijingTime.shiftMonthsStartOfDayMs(nowMs, -3)
                 AnalyticsTimeRange(
                     preset = preset,
                     startMs = start,
                     endMs = nowMs,
                     label = "近3个月",
-                    spanDescription = "${formatYmd(start)} ~ ${formatYmd(nowMs)}"
+                    spanDescription = "${BeijingTime.formatYmdShort(start)} ~ ${BeijingTime.formatYmdShort(nowMs)}"
                 )
             }
             AnalyticsTimePreset.LAST_6_MONTHS -> {
-                val start = shiftMonthsStartOfDay(nowMs, -6)
+                val start = BeijingTime.shiftMonthsStartOfDayMs(nowMs, -6)
                 AnalyticsTimeRange(
                     preset = preset,
                     startMs = start,
                     endMs = nowMs,
                     label = "近半年",
-                    spanDescription = "${formatYmd(start)} ~ ${formatYmd(nowMs)}"
+                    spanDescription = "${BeijingTime.formatYmdShort(start)} ~ ${BeijingTime.formatYmdShort(nowMs)}"
                 )
             }
             AnalyticsTimePreset.LAST_1_YEAR -> {
-                val start = shiftMonthsStartOfDay(nowMs, -12)
+                val start = BeijingTime.shiftMonthsStartOfDayMs(nowMs, -12)
                 AnalyticsTimeRange(
                     preset = preset,
                     startMs = start,
                     endMs = nowMs,
                     label = "近一年",
-                    spanDescription = "${formatYmd(start)} ~ ${formatYmd(nowMs)}"
+                    spanDescription = "${BeijingTime.formatYmdShort(start)} ~ ${BeijingTime.formatYmdShort(nowMs)}"
                 )
             }
             AnalyticsTimePreset.CUSTOM -> forPreset(AnalyticsTimePreset.LAST_7_DAYS, nowMs)
@@ -296,9 +275,9 @@ object AnalyticsTimeRanges {
     fun custom(startHourMs: Long, endHourMs: Long): AnalyticsTimeRange {
         val rawStart = minOf(startHourMs, endHourMs)
         val rawEnd = maxOf(startHourMs, endHourMs)
-        val start = floorToHour(rawStart)
-        val end = floorToHour(rawEnd) + HOUR_MS - 1L
-        val desc = "${mdHourFormatter.get()!!.format(Date(start))} ~ ${mdHourFormatter.get()!!.format(Date(end))}"
+        val start = BeijingTime.floorToHourMs(rawStart)
+        val end = BeijingTime.floorToHourMs(rawEnd) + HOUR_MS - 1L
+        val desc = "${BeijingTime.formatShortDateHour(start)} ~ ${BeijingTime.formatShortDateHour(end)}"
         return AnalyticsTimeRange(
             preset = AnalyticsTimePreset.CUSTOM,
             startMs = start,
@@ -307,33 +286,6 @@ object AnalyticsTimeRanges {
             spanDescription = desc
         )
     }
-
-    private fun startOfDay(ms: Long): Long = Calendar.getInstance().apply {
-        timeInMillis = ms
-        set(Calendar.HOUR_OF_DAY, 0)
-        set(Calendar.MINUTE, 0)
-        set(Calendar.SECOND, 0)
-        set(Calendar.MILLISECOND, 0)
-    }.timeInMillis
-
-    private fun shiftMonthsStartOfDay(ms: Long, deltaMonths: Int): Long = Calendar.getInstance().apply {
-        timeInMillis = ms
-        add(Calendar.MONTH, deltaMonths)
-        set(Calendar.HOUR_OF_DAY, 0)
-        set(Calendar.MINUTE, 0)
-        set(Calendar.SECOND, 0)
-        set(Calendar.MILLISECOND, 0)
-    }.timeInMillis
-
-    private fun floorToHour(ms: Long): Long = Calendar.getInstance().apply {
-        timeInMillis = ms
-        set(Calendar.MINUTE, 0)
-        set(Calendar.SECOND, 0)
-        set(Calendar.MILLISECOND, 0)
-    }.timeInMillis
-
-    private fun formatMd(ms: Long): String = mdFormatter.get()!!.format(Date(ms))
-    private fun formatYmd(ms: Long): String = ymdFormatter.get()!!.format(Date(ms))
 }
 
 /**
@@ -401,6 +353,7 @@ object ChinaProvinces {
     fun normalize(raw: String?): String {
         val text = raw?.trim().orEmpty()
         if (text.isBlank()) return UNKNOWN
+        if (canonicalToShort.containsKey(text)) return text
         for ((keyword, canonical) in keywordToCanonical) {
             if (text.contains(keyword)) return canonical
         }
@@ -414,8 +367,7 @@ object ChinaProvinces {
 
     fun isGuangdong(raw: String?): Boolean = normalize(raw) == GUANGDONG
 
-    fun matchesFilter(rawProvince: String?, filter: AnalyticsRegionFilter): Boolean {
-        val normalized = normalize(rawProvince)
+    fun matchesNormalizedFilter(normalized: String, filter: AnalyticsRegionFilter): Boolean {
         return when (filter) {
             AnalyticsRegionFilter.All -> true
             AnalyticsRegionFilter.Guangdong -> normalized == GUANGDONG
@@ -424,5 +376,9 @@ object ChinaProvinces {
                 if (filter.provinces.isEmpty()) true else normalized in filter.provinces
             }
         }
+    }
+
+    fun matchesFilter(rawProvince: String?, filter: AnalyticsRegionFilter): Boolean {
+        return matchesNormalizedFilter(normalize(rawProvince), filter)
     }
 }

@@ -50,6 +50,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -121,6 +122,7 @@ private fun parkTrackingWebView(webView: WebView?) {
             """
             (function(){
               if(window.__chinaPostFillTimer){clearInterval(window.__chinaPostFillTimer);window.__chinaPostFillTimer=null;}
+              if(window.__chinaPostFillMutationTimer){clearTimeout(window.__chinaPostFillMutationTimer);window.__chinaPostFillMutationTimer=null;}
               if(window.__chinaPostFillObserver){try{window.__chinaPostFillObserver.disconnect();}catch(e){}window.__chinaPostFillObserver=null;}
               if(window.__chinaPostFillState){window.__chinaPostFillState=null;}
             })();
@@ -177,6 +179,10 @@ private fun buildChinaPostFillAndConfirmJs(
           if (window.__chinaPostFillTimer) {
             window.clearInterval(window.__chinaPostFillTimer);
           }
+          if (window.__chinaPostFillMutationTimer) {
+            window.clearTimeout(window.__chinaPostFillMutationTimer);
+            window.__chinaPostFillMutationTimer = null;
+          }
           if (window.__chinaPostFillObserver) {
             try { window.__chinaPostFillObserver.disconnect(); } catch (e) {}
           }
@@ -203,6 +209,10 @@ private fun buildChinaPostFillAndConfirmJs(
             if (window.__chinaPostFillTimer) {
               window.clearInterval(window.__chinaPostFillTimer);
               window.__chinaPostFillTimer = null;
+            }
+            if (window.__chinaPostFillMutationTimer) {
+              window.clearTimeout(window.__chinaPostFillMutationTimer);
+              window.__chinaPostFillMutationTimer = null;
             }
             if (window.__chinaPostFillObserver) {
               try { window.__chinaPostFillObserver.disconnect(); } catch (e) {}
@@ -370,7 +380,11 @@ private fun buildChinaPostFillAndConfirmJs(
           var observeTarget = document.body || document.documentElement;
           if (typeof MutationObserver === 'function' && observeTarget) {
             window.__chinaPostFillObserver = new MutationObserver(function() {
-              tryFillAndConfirm();
+              if (state.confirmed || window.__chinaPostFillMutationTimer) return;
+              window.__chinaPostFillMutationTimer = window.setTimeout(function() {
+                window.__chinaPostFillMutationTimer = null;
+                tryFillAndConfirm();
+              }, 80);
             });
             window.__chinaPostFillObserver.observe(observeTarget, {
               childList: true,
@@ -393,6 +407,7 @@ fun WaybillTrackingDialog(
 ) {
     val extColors = LocalYouxinColors.current
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val latestTrackingNumber by rememberUpdatedState(trackingNumber)
     val targetUrl = CHINA_POST_WAYBILL_URL
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     val isWebViewAlive = remember { AtomicBoolean(false) }
@@ -407,7 +422,7 @@ fun WaybillTrackingDialog(
         runCatching {
             view.evaluateJavascript(
                 buildChinaPostFillAndConfirmJs(
-                    trackingNumber = trackingNumber,
+                    trackingNumber = latestTrackingNumber,
                     forceRestart = forceRestart
                 ),
                 null

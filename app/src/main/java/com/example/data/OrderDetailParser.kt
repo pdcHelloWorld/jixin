@@ -9,12 +9,10 @@ import com.example.model.OrderLetterContent
 import com.example.model.OrderMediaGroup
 import com.example.model.OrderUploadFile
 import com.example.model.OrderUserInfo
+import com.example.util.BeijingTime
 import org.json.JSONArray
 import org.json.JSONObject
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
-import java.util.TimeZone
 import kotlin.math.ceil
 
 data class ParsedOrderDetailBundle(
@@ -467,10 +465,7 @@ object OrderDetailParser {
                 numeric in 100_000_000_000L..99_999_999_999_999L -> numeric
                 else -> return trimmed
             }
-            val formatter = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).apply {
-                timeZone = TimeZone.getTimeZone("Asia/Shanghai")
-            }
-            return formatter.format(Date(epochMs))
+            return BeijingTime.formatFullDateTime(epochMs)
         }
         return trimmed
     }

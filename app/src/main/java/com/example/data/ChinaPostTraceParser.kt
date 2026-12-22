@@ -9,6 +9,7 @@ object ChinaPostTraceParser {
 
     private val TIME_PATTERN = Regex("""\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}(?:日)?(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?""")
     private val SHORT_TIME_PATTERN = Regex("""\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?""")
+    private val WHITESPACE_REGEX = Regex("""\s+""")
 
     private val TIME_KEYS = listOf(
         "opTime", "optime", "op_time",
@@ -278,7 +279,7 @@ object ChinaPostTraceParser {
         val result = mutableListOf<TrackingTraceNode>()
         for (node in nodes) {
             val cleanTime = node.time.replace("T", " ").trim()
-            val cleanDesc = node.description.replace(Regex("""\s+"""), " ").trim()
+            val cleanDesc = WHITESPACE_REGEX.replace(node.description, " ").trim()
             if (cleanDesc.isBlank()) continue
             val key = "${cleanTime}|${cleanDesc}"
             if (seen.add(key)) {

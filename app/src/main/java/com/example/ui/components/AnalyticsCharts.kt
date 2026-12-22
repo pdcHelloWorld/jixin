@@ -28,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -306,6 +307,7 @@ fun AnalyticsTrendChartCard(
     onSelectBucket: (Int?) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val latestOnSelectBucket by rememberUpdatedState(onSelectBucket)
     val extColors = LocalYouxinColors.current
     val primaryColor = MaterialTheme.colorScheme.primary
     val accentColor = MaterialTheme.colorScheme.secondary
@@ -518,7 +520,7 @@ fun AnalyticsTrendChartCard(
                                     if (buckets.isEmpty() || size.width <= 0) return@detectTapGestures
                                     val slotWidth = size.width.toFloat() / buckets.size.toFloat()
                                     val idx = (offset.x / slotWidth).toInt().coerceIn(0, buckets.lastIndex)
-                                    onSelectBucket(idx)
+                                    latestOnSelectBucket(idx)
                                 }
                             }
                     ) {

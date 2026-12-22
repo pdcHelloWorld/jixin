@@ -94,39 +94,44 @@ data class OrdersUiState(
     val averageOrderPrice: Double
         get() = if (filteredOrders.isNotEmpty()) totalFilteredAmount / filteredOrders.size else 0.0
 
-    val tabCounts: Map<OrderTab, Int>
-        get() = rawOrdersByTab.mapValues { (_, orders) ->
+    val tabCounts: Map<OrderTab, Int> by lazy {
+        rawOrdersByTab.mapValues { (_, orders) ->
             orders.count { OrderJsonParser.matchesProvinceScope(it.province, selectedProvinceScope) }
         }
+    }
 
-    val provinceCountsForCurrentTab: Map<ProvinceScope, Int>
-        get() {
-            val orders = rawOrdersByTab[selectedTab] ?: return emptyMap()
-            var gdCount = 0
-            var nonGdCount = 0
-            for (item in orders) {
-                if (OrderJsonParser.isGuangdongProvince(item.province)) {
-                    gdCount++
-                } else {
-                    nonGdCount++
-                }
+    val provinceCountsForCurrentTab: Map<ProvinceScope, Int> by lazy {
+        val orders = rawOrdersByTab[selectedTab] ?: return@lazy emptyMap()
+        var gdCount = 0
+        var nonGdCount = 0
+        for (item in orders) {
+            if (OrderJsonParser.isGuangdongProvince(item.province)) {
+                gdCount++
+            } else {
+                nonGdCount++
             }
-            return mapOf(
-                ProvinceScope.GUANGDONG to gdCount,
-                ProvinceScope.NON_GUANGDONG to nonGdCount
-            )
         }
+        mapOf(
+            ProvinceScope.GUANGDONG to gdCount,
+            ProvinceScope.NON_GUANGDONG to nonGdCount
+        )
+    }
 }
 
 class OrderViewModel(application: Application) : AndroidViewModel(application) {
 
+    private val apiClient = OrderApiClient()
+
     private val repository = OrderRepository(
         sessionStore = SessionStore(application.applicationContext),
-        apiClient = OrderApiClient(),
+        apiClient = apiClient,
         snapshotCache = OrderSnapshotCache(application.applicationContext)
     )
 
-    val appUpdateManager = AppUpdateManager(application.applicationContext)
+    val appUpdateManager = AppUpdateManager(
+        context = application.applicationContext,
+        baseClient = apiClient.baseClient
+    )
 
     private val sharedTraceCache = TrackingTraceCache()
     private val engineNonceCounter = AtomicInteger(0)
@@ -580,6 +585,8 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (_: AuthExpiredException) {
+                handleAuthExpired()
             } catch (_: Exception) {
                 // Keep any matched results already discovered
             } finally {
@@ -1019,18 +1026,40 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                                     }
                                 },
                                 onFailure = { retryErr ->
-                                    _uiState.update {
-                                        it.copy(
-                                            logisticsState = LogisticsState.Error(
-                                                order = order,
-                                                message = retryErr.message ?: "物流单号读取失败"
+                                    if (retryErr is AuthExpiredException) {
+                                        _uiState.update {
+                                            it.copy(
+                                                logisticsState = LogisticsState.Error(
+                                                    order = order,
+                                                    message = "后台登录状态已过期，正在自动重新登录，请稍后重试"
+                                                )
                                             )
-                                        )
+                                        }
+                                        handleAuthExpired()
+                                    } else {
+                                        _uiState.update {
+                                            it.copy(
+                                                logisticsState = LogisticsState.Error(
+                                                    order = order,
+                                                    message = retryErr.message ?: "物流单号读取失败"
+                                                )
+                                            )
+                                        }
                                     }
                                 }
                             )
                             return@launch
                         }
+                        _uiState.update {
+                            it.copy(
+                                logisticsState = LogisticsState.Error(
+                                    order = order,
+                                    message = "后台登录状态已过期，正在自动重新登录，请稍后重试"
+                                )
+                            )
+                        }
+                        handleAuthExpired()
+                        return@launch
                     }
                     _uiState.update {
                         it.copy(
@@ -1147,19 +1176,43 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                                     }
                                 },
                                 onFailure = { retryErr ->
-                                    _uiState.update { state ->
-                                        if (state.orderDetailState is OrderDetailUiState.Closed) return@update state
-                                        state.copy(
-                                            orderDetailState = OrderDetailUiState.Error(
-                                                previewOrder = order,
-                                                message = retryErr.message ?: "订单详情读取失败，请重试"
+                                    if (retryErr is AuthExpiredException) {
+                                        _uiState.update { state ->
+                                            if (state.orderDetailState is OrderDetailUiState.Closed) return@update state
+                                            state.copy(
+                                                orderDetailState = OrderDetailUiState.Error(
+                                                    previewOrder = order,
+                                                    message = "后台登录状态已过期，正在自动重新登录，请稍后重试"
+                                                )
                                             )
-                                        )
+                                        }
+                                        handleAuthExpired()
+                                    } else {
+                                        _uiState.update { state ->
+                                            if (state.orderDetailState is OrderDetailUiState.Closed) return@update state
+                                            state.copy(
+                                                orderDetailState = OrderDetailUiState.Error(
+                                                    previewOrder = order,
+                                                    message = retryErr.message ?: "订单详情读取失败，请重试"
+                                                )
+                                            )
+                                        }
                                     }
                                 }
                             )
                             return@launch
                         }
+                        _uiState.update { state ->
+                            if (state.orderDetailState is OrderDetailUiState.Closed) return@update state
+                            state.copy(
+                                orderDetailState = OrderDetailUiState.Error(
+                                    previewOrder = order,
+                                    message = "后台登录状态已过期，正在自动重新登录，请稍后重试"
+                                )
+                            )
+                        }
+                        handleAuthExpired()
+                        return@launch
                     }
                     _uiState.update { state ->
                         if (state.orderDetailState is OrderDetailUiState.Closed) return@update state

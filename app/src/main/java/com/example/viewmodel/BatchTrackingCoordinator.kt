@@ -22,7 +22,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.util.concurrent.ConcurrentHashMap
 
 enum class SilentQuerySource {
     SINGLE_SHEET,
@@ -37,34 +36,43 @@ data class ActiveSilentEngineRequest(
 )
 
 /**
- * Shared in-memory 5-minute trajectory cache connecting Home single-order lookups and
+ * Shared in-memory 5-minute bounded LRU trajectory cache connecting Home single-order lookups and
  * Batch Logistics Tracking so previously queried tracking numbers resolve instantaneously.
  */
 class TrackingTraceCache(
-    private val ttlMs: Long = 5L * 60L * 1000L
+    private val ttlMs: Long = 5L * 60L * 1000L,
+    private val maxEntries: Int = 400
 ) {
-    private val store = ConcurrentHashMap<String, TrackingResult>()
+    private val lock = Any()
+    private val store = LinkedHashMap<String, TrackingResult>(64, 0.75f, true)
 
     fun getFresh(trackingNumber: String): TrackingResult? {
         val key = trackingNumber.trim()
         if (key.isBlank()) return null
-        val cached = store[key] ?: return null
-        if (System.currentTimeMillis() - cached.fetchedAtMs > ttlMs) {
-            store.remove(key)
-            return null
+        return synchronized(lock) {
+            val cached = store[key] ?: return null
+            if (System.currentTimeMillis() - cached.fetchedAtMs > ttlMs) {
+                store.remove(key)
+                return null
+            }
+            cached
         }
-        return cached
     }
 
     fun put(result: TrackingResult) {
         val key = result.trackingNumber.trim()
-        if (key.isNotBlank() && result.traces.isNotEmpty()) {
+        if (key.isBlank() || result.traces.isEmpty()) return
+        synchronized(lock) {
             store[key] = result
+            while (store.size > maxEntries) {
+                val eldestKey = store.keys.firstOrNull() ?: break
+                store.remove(eldestKey)
+            }
         }
     }
 
     fun clear() {
-        store.clear()
+        synchronized(lock) { store.clear() }
     }
 }
 
@@ -93,31 +101,37 @@ data class BatchTrackingUiState(
     val activeLiveStepText: String = "",
     val queueItemIds: List<String> = emptyList()
 ) {
-    val hasTraceItems: List<BatchTrackingItem>
-        get() = items.filter { it.tab == BatchTrackingTab.HAS_TRACE }
+    val hasTraceItems: List<BatchTrackingItem> by lazy {
+        items.filter { it.tab == BatchTrackingTab.HAS_TRACE }
+    }
 
-    val noTraceItems: List<BatchTrackingItem>
-        get() = items.filter { it.tab == BatchTrackingTab.NO_TRACE }
+    val noTraceItems: List<BatchTrackingItem> by lazy {
+        items.filter { it.tab == BatchTrackingTab.NO_TRACE }
+    }
 
-    val abnormalItems: List<BatchTrackingItem>
-        get() = items.filter { it.tab == BatchTrackingTab.ABNORMAL }
+    val abnormalItems: List<BatchTrackingItem> by lazy {
+        items.filter { it.tab == BatchTrackingTab.ABNORMAL }
+    }
 
-    val completedCount: Int
-        get() = items.count {
+    val completedCount: Int by lazy {
+        items.count {
             it.status == BatchItemStatus.HAS_TRACE ||
                 it.status == BatchItemStatus.NO_TRACE ||
                 it.status == BatchItemStatus.ABNORMAL
         }
+    }
 
-    val pendingCount: Int
-        get() = items.count {
+    val pendingCount: Int by lazy {
+        items.count {
             it.status == BatchItemStatus.PENDING || it.status == BatchItemStatus.QUERYING
         }
+    }
 
-    val retryableCount: Int
-        get() = items.count {
+    val retryableCount: Int by lazy {
+        items.count {
             it.status == BatchItemStatus.NO_TRACE || it.status == BatchItemStatus.ABNORMAL
         }
+    }
 
     fun itemsForTab(tab: BatchTrackingTab): List<BatchTrackingItem> = when (tab) {
         BatchTrackingTab.HAS_TRACE -> hasTraceItems
@@ -324,24 +338,7 @@ class BatchTrackingCoordinator(
             openAnchorOrderSheet()
             return
         }
-        val now = System.currentTimeMillis()
-        val hourMs = 60L * 60L * 1000L
-        val (startMs, endMs) = when (preset) {
-            BatchTimePreset.TODAY -> TimeFilterUtils.startOfDayMs(now) to now
-            BatchTimePreset.LAST_6H -> (now - 6L * hourMs) to now
-            BatchTimePreset.LAST_12H -> (now - 12L * hourMs) to now
-            BatchTimePreset.LAST_24H -> (now - 24L * hourMs) to now
-            BatchTimePreset.LAST_48H -> (now - 48L * hourMs) to now
-            BatchTimePreset.LAST_3D -> (now - 72L * hourMs) to now
-            BatchTimePreset.CUSTOM,
-            BatchTimePreset.AFTER_ORDER -> TimeFilterUtils.startOfDayMs(now) to now
-        }
-        val range = BatchTimeRange(
-            preset = preset,
-            startMs = startMs,
-            endMs = endMs,
-            displayLabel = "${preset.label} · ${TimeFilterUtils.formatShortDateTimeHour(startMs)} 至 现在"
-        )
+        val range = buildPresetRange(preset, System.currentTimeMillis())
         loadOrdersForRange(range, forceRefresh = false)
     }
 
@@ -365,11 +362,7 @@ class BatchTrackingCoordinator(
 
     fun reloadCurrentRange() {
         val currentRange = _uiState.value.selectedRange ?: return
-        val refreshedRange = if (currentRange.preset == BatchTimePreset.AFTER_ORDER) {
-            currentRange.copy(endMs = maxOf(System.currentTimeMillis(), currentRange.startMs))
-        } else {
-            currentRange
-        }
+        val refreshedRange = refreshRangeForReload(currentRange, System.currentTimeMillis())
         loadOrdersForRange(refreshedRange, forceRefresh = true)
     }
 
@@ -650,76 +643,102 @@ class BatchTrackingCoordinator(
 
     fun onWorkerOutcome(nonce: Int, outcome: BatchQueryOutcome) {
         val current = _uiState.value
-        if (current.activeQueryNonce != nonce || current.activeQueryItemId == null) return
-        applyOutcomeForItem(current.activeQueryItemId, outcome, fromCache = false)
+        val activeId = current.activeQueryItemId ?: return
+        if (current.activeQueryNonce != nonce) return
+        applyOutcomeForItem(
+            finishedItemId = activeId,
+            outcome = outcome,
+            fromCache = false,
+            expectedNonce = nonce
+        )
     }
 
     private fun applyOutcomeForItem(
         finishedItemId: String,
         outcome: BatchQueryOutcome,
-        fromCache: Boolean
+        fromCache: Boolean,
+        expectedNonce: Int? = null
     ) {
-        val current = _uiState.value
         val nowMs = System.currentTimeMillis()
         if (outcome is BatchQueryOutcome.HasTrace) {
             sharedTraceCache.put(outcome.result)
         }
 
-        val updatedItems = current.items.map { item ->
-            if (item.itemId != finishedItemId) return@map item
-            when (outcome) {
-                is BatchQueryOutcome.HasTrace -> {
-                    val anomalyReason = ChinaPostTraceParser.detectPostalAnomalyReason(outcome.result)
-                    if (anomalyReason != null) {
-                        item.copy(
-                            status = BatchItemStatus.ABNORMAL,
-                            statusDetail = anomalyReason,
-                            trackingResult = outcome.result,
-                            isPostalAnomaly = true,
-                            updatedAtMs = outcome.result.fetchedAtMs
-                        )
-                    } else {
-                        item.copy(
-                            status = BatchItemStatus.HAS_TRACE,
-                            statusDetail = outcome.result.statusLabel,
-                            trackingResult = outcome.result,
-                            isPostalAnomaly = false,
-                            updatedAtMs = outcome.result.fetchedAtMs
-                        )
-                    }
-                }
-
-                is BatchQueryOutcome.NoTrace -> item.copy(
-                    status = BatchItemStatus.NO_TRACE,
-                    statusDetail = outcome.reason,
-                    trackingResult = null,
-                    isPostalAnomaly = false,
-                    updatedAtMs = nowMs
-                )
-
-                is BatchQueryOutcome.Abnormal -> item.copy(
-                    status = BatchItemStatus.ABNORMAL,
-                    statusDetail = outcome.reason,
-                    trackingResult = null,
-                    isPostalAnomaly = false,
-                    updatedAtMs = nowMs
-                )
-            }
-        }
-
-        val remainingQueue = current.queueItemIds.filterNot { it == finishedItemId }
-        val isDone = remainingQueue.isEmpty()
-
-        val nextTab = if (isDone && current.selectedTab == BatchTrackingTab.NO_TRACE) {
-            val remainingNoTrace = updatedItems.count { it.tab == BatchTrackingTab.NO_TRACE }
-            val hasTraceNow = updatedItems.count { it.tab == BatchTrackingTab.HAS_TRACE }
-            if (remainingNoTrace == 0 && hasTraceNow > 0) BatchTrackingTab.HAS_TRACE else current.selectedTab
+        val anomalyReason = if (outcome is BatchQueryOutcome.HasTrace) {
+            ChinaPostTraceParser.detectPostalAnomalyReason(outcome.result)
         } else {
-            current.selectedTab
+            null
         }
 
-        _uiState.update {
-            it.copy(
+        var didApply = false
+        var isDoneAfterUpdate = true
+
+        _uiState.update { state ->
+            didApply = false
+            isDoneAfterUpdate = true
+            if (expectedNonce != null && (state.activeQueryNonce != expectedNonce || state.activeQueryItemId != finishedItemId)) {
+                return@update state
+            }
+            if (!state.isBatchRunning && fromCache) {
+                return@update state
+            }
+
+            val updatedItems = state.items.map { item ->
+                if (item.itemId != finishedItemId) return@map item
+                when (outcome) {
+                    is BatchQueryOutcome.HasTrace -> {
+                        if (anomalyReason != null) {
+                            item.copy(
+                                status = BatchItemStatus.ABNORMAL,
+                                statusDetail = anomalyReason,
+                                trackingResult = outcome.result,
+                                isPostalAnomaly = true,
+                                updatedAtMs = outcome.result.fetchedAtMs
+                            )
+                        } else {
+                            item.copy(
+                                status = BatchItemStatus.HAS_TRACE,
+                                statusDetail = outcome.result.statusLabel,
+                                trackingResult = outcome.result,
+                                isPostalAnomaly = false,
+                                updatedAtMs = outcome.result.fetchedAtMs
+                            )
+                        }
+                    }
+
+                    is BatchQueryOutcome.NoTrace -> item.copy(
+                        status = BatchItemStatus.NO_TRACE,
+                        statusDetail = outcome.reason,
+                        trackingResult = null,
+                        isPostalAnomaly = false,
+                        updatedAtMs = nowMs
+                    )
+
+                    is BatchQueryOutcome.Abnormal -> item.copy(
+                        status = BatchItemStatus.ABNORMAL,
+                        statusDetail = outcome.reason,
+                        trackingResult = null,
+                        isPostalAnomaly = false,
+                        updatedAtMs = nowMs
+                    )
+                }
+            }
+
+            val remainingQueue = state.queueItemIds.filterNot { it == finishedItemId }
+            val isDone = remainingQueue.isEmpty()
+
+            val nextTab = if (isDone && state.selectedTab == BatchTrackingTab.NO_TRACE) {
+                val remainingNoTrace = updatedItems.count { it.tab == BatchTrackingTab.NO_TRACE }
+                val hasTraceNow = updatedItems.count { it.tab == BatchTrackingTab.HAS_TRACE }
+                if (remainingNoTrace == 0 && hasTraceNow > 0) BatchTrackingTab.HAS_TRACE else state.selectedTab
+            } else {
+                state.selectedTab
+            }
+
+            didApply = true
+            isDoneAfterUpdate = isDone
+
+            state.copy(
                 items = updatedItems,
                 queueItemIds = remainingQueue,
                 isBatchRunning = !isDone,
@@ -730,7 +749,9 @@ class BatchTrackingCoordinator(
             )
         }
 
-        if (isDone) {
+        if (!didApply) return
+
+        if (isDoneAfterUpdate) {
             onDispatchEngineRequest(null)
         } else {
             nextAdvanceJob?.cancel()
@@ -808,5 +829,44 @@ class BatchTrackingCoordinator(
                 source = SilentQuerySource.BATCH_QUEUE
             )
         )
+    }
+
+    companion object {
+        fun buildPresetRange(
+            preset: BatchTimePreset,
+            nowMs: Long = System.currentTimeMillis()
+        ): BatchTimeRange {
+            val hourMs = 60L * 60L * 1000L
+            val (startMs, endMs) = when (preset) {
+                BatchTimePreset.TODAY -> TimeFilterUtils.startOfDayMs(nowMs) to nowMs
+                BatchTimePreset.LAST_6H -> (nowMs - 6L * hourMs) to nowMs
+                BatchTimePreset.LAST_12H -> (nowMs - 12L * hourMs) to nowMs
+                BatchTimePreset.LAST_24H -> (nowMs - 24L * hourMs) to nowMs
+                BatchTimePreset.LAST_48H -> (nowMs - 48L * hourMs) to nowMs
+                BatchTimePreset.LAST_3D -> (nowMs - 72L * hourMs) to nowMs
+                BatchTimePreset.CUSTOM,
+                BatchTimePreset.AFTER_ORDER -> TimeFilterUtils.startOfDayMs(nowMs) to nowMs
+            }
+            return BatchTimeRange(
+                preset = preset,
+                startMs = startMs,
+                endMs = endMs,
+                displayLabel = "${preset.label} · ${TimeFilterUtils.formatShortDateTimeHour(startMs)} 至 现在"
+            )
+        }
+
+        fun refreshRangeForReload(
+            range: BatchTimeRange,
+            nowMs: Long = System.currentTimeMillis()
+        ): BatchTimeRange = when (range.preset) {
+            BatchTimePreset.CUSTOM -> range
+            BatchTimePreset.AFTER_ORDER -> range.copy(endMs = maxOf(nowMs, range.startMs))
+            BatchTimePreset.TODAY,
+            BatchTimePreset.LAST_6H,
+            BatchTimePreset.LAST_12H,
+            BatchTimePreset.LAST_24H,
+            BatchTimePreset.LAST_48H,
+            BatchTimePreset.LAST_3D -> buildPresetRange(range.preset, nowMs)
+        }
     }
 }

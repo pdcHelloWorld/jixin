@@ -2,9 +2,9 @@ package com.example.data
 
 import com.example.model.OrderItem
 import com.example.model.ProvinceScope
+import com.example.util.BeijingTime
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.Calendar
 import java.util.Locale
 
 data class ParsedOrderPage(
@@ -24,15 +24,22 @@ object OrderJsonParser {
 
     const val TARGET_PROVINCE = "广东省"
 
-    private val DATE_REGEX = Regex(
-        """^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2})(?::(\d{2})(?::(\d{2}))?)?)?"""
-    )
+    private val WHITESPACE_REGEX = Regex("""\s+""")
+    private val BEARER_PREFIX_REGEX = Regex("""^Bearer\s+""", RegexOption.IGNORE_CASE)
     private val SPLIT_LOGISTICS_REGEX = Regex("""[\s,，;；|、]+""")
     private val TRACKING_NUMBER_REGEX = Regex("""^[A-Za-z0-9]{5,80}$""")
     private val FIVE_DIGITS_REGEX = Regex("""^\d{5}$""")
 
     fun normalizeText(value: String?): String {
-        return value.orEmpty().replace(Regex("""\s+"""), "").trim()
+        if (value.isNullOrEmpty()) return ""
+        var hasWhitespace = false
+        for (i in 0 until value.length) {
+            if (value[i].isWhitespace()) {
+                hasWhitespace = true
+                break
+            }
+        }
+        return if (!hasWhitespace) value else WHITESPACE_REGEX.replace(value, "")
     }
 
     fun isAwaitingShipmentStatus(statusName: String?): Boolean {
@@ -58,20 +65,7 @@ object OrderJsonParser {
         }
     }
 
-    fun parseDateTimeMs(value: String?): Long? {
-        val text = value.orEmpty().trim()
-        val match = DATE_REGEX.find(text) ?: return null
-        val year = match.groupValues[1].toIntOrNull() ?: return null
-        val month = (match.groupValues[2].toIntOrNull() ?: return null) - 1
-        val day = match.groupValues[3].toIntOrNull() ?: return null
-        val hour = match.groupValues[4].toIntOrNull() ?: 0
-        val minute = match.groupValues[5].toIntOrNull() ?: 0
-        val second = match.groupValues[6].toIntOrNull() ?: 0
-        val cal = Calendar.getInstance()
-        cal.set(Calendar.MILLISECOND, 0)
-        cal.set(year, month, day, hour, minute, second)
-        return cal.timeInMillis
-    }
+    fun parseDateTimeMs(value: String?): Long? = BeijingTime.parseDateTimeMs(value)
 
     fun isAuthFailure(code: Int, msg: String, httpCode: Int = 200): Boolean {
         if (httpCode == 401 || httpCode == 403) return true
@@ -339,7 +333,7 @@ object OrderJsonParser {
                 stringFlexible(root.opt("token")),
                 stringFlexible(root.opt("access_token"))
             )
-            raw.replace(Regex("""^Bearer\s+""", RegexOption.IGNORE_CASE), "").trim()
+            BEARER_PREFIX_REGEX.replace(raw, "").trim()
                 .takeIf { it.length >= 6 }
         }.getOrNull()
     }

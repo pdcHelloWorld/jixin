@@ -4,10 +4,19 @@ import com.example.model.OrderItem
 import com.example.model.OrderTab
 import com.example.model.ProvinceScope
 import com.example.model.ScanProgress
+import com.example.util.BeijingTime
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.coroutineContext
 import kotlin.math.ceil
@@ -47,12 +56,63 @@ class OrderRepository(
         const val PREFETCH_SKIP_TTL_MS = 2L * 60L * 1000L
         const val DETAIL_CACHE_TTL_MS = 5L * 60L * 1000L
         private const val MAX_DETAIL_CACHE_ENTRIES = 80
+        private const val MAX_LOGISTICS_CACHE_ENTRIES = 1200
+        private const val SNAPSHOT_PERSIST_DEBOUNCE_MS = 1500L
         private const val UNFILTERED_PENDING_MAX_AGE_MS = 14L * 24L * 60L * 60L * 1000L
     }
 
     private val scopeCache = ConcurrentHashMap<OrderTab, CachedScopeOrders>()
-    private val logisticsCache = ConcurrentHashMap<String, ParsedLogistics>()
+    private val logisticsCacheLock = Any()
+    private val logisticsCache = LinkedHashMap<String, ParsedLogistics>(256, 0.75f, true)
     private val detailCache = ConcurrentHashMap<String, com.example.model.OrderDetail>()
+    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var pendingPersistJob: Job? = null
+
+    private fun getLogisticsCached(orderId: String): ParsedLogistics? {
+        if (orderId.isBlank()) return null
+        return synchronized(logisticsCacheLock) { logisticsCache[orderId] }
+    }
+
+    private fun hasLogisticsCached(orderId: String): Boolean {
+        if (orderId.isBlank()) return false
+        return synchronized(logisticsCacheLock) { logisticsCache.containsKey(orderId) }
+    }
+
+    private fun putLogisticsCached(orderId: String, value: ParsedLogistics) {
+        if (orderId.isBlank()) return
+        synchronized(logisticsCacheLock) {
+            logisticsCache[orderId] = value
+            while (logisticsCache.size > MAX_LOGISTICS_CACHE_ENTRIES) {
+                val eldestKey = logisticsCache.keys.firstOrNull() ?: break
+                logisticsCache.remove(eldestKey)
+            }
+        }
+    }
+
+    private fun putLogisticsIfAbsent(orderId: String, value: ParsedLogistics) {
+        if (orderId.isBlank()) return
+        synchronized(logisticsCacheLock) {
+            if (!logisticsCache.containsKey(orderId)) {
+                logisticsCache[orderId] = value
+                while (logisticsCache.size > MAX_LOGISTICS_CACHE_ENTRIES) {
+                    val eldestKey = logisticsCache.keys.firstOrNull() ?: break
+                    logisticsCache.remove(eldestKey)
+                }
+            }
+        }
+    }
+
+    private fun clearLogisticsCache() {
+        synchronized(logisticsCacheLock) { logisticsCache.clear() }
+    }
+
+    private fun snapshotLogisticsForPersist(): LinkedHashMap<String, ParsedLogistics> {
+        return synchronized(logisticsCacheLock) {
+            LinkedHashMap(logisticsCache)
+        }
+    }
 
     private data class CachedAnalyticsRange(
         val fetchedAtMs: Long,
@@ -106,18 +166,35 @@ class OrderRepository(
     suspend fun loadPersistedSnapshot(account: String): PersistedOrderSnapshot? {
         val snapshot = snapshotCache.load(account) ?: return null
         for ((orderId, parsed) in snapshot.logisticsByOrderId) {
-            logisticsCache.putIfAbsent(orderId, parsed)
+            putLogisticsIfAbsent(orderId, parsed)
         }
         return snapshot
     }
 
     private suspend fun persistCurrentSnapshot(account: String) {
-        if (scopeCache.isEmpty() && logisticsCache.isEmpty()) return
+        pendingPersistJob?.cancel()
+        pendingPersistJob = null
+        val logisticsSnapshot = snapshotLogisticsForPersist()
+        if (scopeCache.isEmpty() && logisticsSnapshot.isEmpty()) return
         snapshotCache.save(
             account = account,
             tabs = HashMap(scopeCache),
-            logisticsByOrderId = HashMap(logisticsCache)
+            logisticsByOrderId = logisticsSnapshot
         )
+    }
+
+    private fun scheduleDebouncedSnapshotPersist(account: String) {
+        pendingPersistJob?.cancel()
+        pendingPersistJob = persistScope.launch {
+            delay(SNAPSHOT_PERSIST_DEBOUNCE_MS)
+            val logisticsSnapshot = snapshotLogisticsForPersist()
+            if (scopeCache.isEmpty() && logisticsSnapshot.isEmpty()) return@launch
+            snapshotCache.save(
+                account = account,
+                tabs = HashMap(scopeCache),
+                logisticsByOrderId = logisticsSnapshot
+            )
+        }
     }
 
     suspend fun saveSessionToken(token: String, cookies: String = "", apiPrefix: String? = null) {
@@ -127,8 +204,10 @@ class OrderRepository(
     suspend fun saveCredentials(account: String, password: String) {
         sessionStore.saveCredentials(account, password)
         clearPortalWebViewAuthState()
+        pendingPersistJob?.cancel()
+        pendingPersistJob = null
         invalidateAllCaches()
-        logisticsCache.clear()
+        clearLogisticsCache()
         detailCache.clear()
         snapshotCache.clear()
     }
@@ -575,7 +654,7 @@ class OrderRepository(
             order.id.ifBlank { "${order.orderNo}_${order.createTimeText}_${order.senderName}_${order.receiverName}" }
 
         fun knownTrackingFor(order: OrderItem): List<String> =
-            (order.listLogisticsNumbers + logisticsCache[order.id]?.numbers.orEmpty())
+            (order.listLogisticsNumbers + getLogisticsCached(order.id)?.numbers.orEmpty())
                 .map { it.trim() }
                 .filter { it.isNotBlank() }
                 .distinct()
@@ -712,7 +791,6 @@ class OrderRepository(
         val maxSearchPages = 16
         val maxResultsCap = 40
         val lookbackCutoffMs = System.currentTimeMillis() - 90L * 24L * 60L * 60L * 1000L
-        val dateFmt = java.text.SimpleDateFormat("MM-dd", java.util.Locale.CHINA)
         var fetchedRows = 0
         var sourceCount = 0
         var sourcePages = 0
@@ -736,7 +814,7 @@ class OrderRepository(
             }
 
             val oldestCreatedAt = page.orders.lastOrNull()?.createTimeMs
-            val datePart = oldestCreatedAt?.let { "（扫至 ${dateFmt.format(java.util.Date(it))}）" }.orEmpty()
+            val datePart = oldestCreatedAt?.let { "（扫至 ${BeijingTime.formatMd(it)}）" }.orEmpty()
             onProgress("正在检索近期订单 第 $pageNo 页$datePart · 已找到 ${resultsByKey.size} 单")
 
             if (page.orders.isEmpty()) return true
@@ -839,14 +917,11 @@ class OrderRepository(
         var lastKnownProgress: Float? = null
         var lastReachedDate = ""
         val spanMs = (endMs - startMs).coerceAtLeast(0L)
-        val dateFmt = java.text.SimpleDateFormat(
-            when {
-                spanMs <= 48L * 60L * 60L * 1000L -> "MM-dd HH:mm"
-                spanMs > 120L * 24L * 60L * 60L * 1000L -> "yy-MM-dd"
-                else -> "MM-dd"
-            },
-            java.util.Locale.CHINA
-        )
+        fun formatReachedDate(tsMs: Long): String = when {
+            spanMs <= 48L * 60L * 60L * 1000L -> BeijingTime.formatShortDateMinute(tsMs)
+            spanMs > 120L * 24L * 60L * 60L * 1000L -> BeijingTime.formatYmdShort(tsMs)
+            else -> BeijingTime.formatMd(tsMs)
+        }
 
         fun estimateProgress(pageNo: Int, oldestCreatedAt: Long?, done: Boolean): Float? {
             if (done) return 1f
@@ -890,7 +965,7 @@ class OrderRepository(
 
             val oldestCreatedAt = page.orders.lastOrNull()?.createTimeMs
             if (oldestCreatedAt != null) {
-                lastReachedDate = dateFmt.format(java.util.Date(oldestCreatedAt))
+                lastReachedDate = formatReachedDate(oldestCreatedAt)
             }
 
             val willStop = page.orders.isEmpty() ||
@@ -1112,10 +1187,20 @@ class OrderRepository(
             StatusQuerySpec(orderStatus = "", statusName = "准备中")
         } else null
 
-        val (awaitingProbe, preparingProbe, unfilteredProbe) = coroutineScope {
+        suspend fun probeSafe(block: suspend () -> ParsedOrderPage): Pair<ParsedOrderPage?, Throwable?> {
+            return try {
+                block() to null
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                null to t
+            }
+        }
+
+        val (awaitingOutcome, preparingOutcome, unfilteredOutcome) = coroutineScope {
             val awaitingDef = probeAwaitingCandidate?.let { cand ->
                 async {
-                    runCatching {
+                    probeSafe {
                         apiClient.fetchOrderListPage(
                             pageNo = 1,
                             pageSize = 20,
@@ -1125,12 +1210,12 @@ class OrderRepository(
                             cookies = session.cookies,
                             apiPrefix = session.apiPrefix
                         )
-                    }.getOrNull()
+                    }
                 }
             }
             val preparingDef = probePreparingCandidate?.let { cand ->
                 async {
-                    runCatching {
+                    probeSafe {
                         apiClient.fetchOrderListPage(
                             pageNo = 1,
                             pageSize = 20,
@@ -1140,11 +1225,11 @@ class OrderRepository(
                             cookies = session.cookies,
                             apiPrefix = session.apiPrefix
                         )
-                    }.getOrNull()
+                    }
                 }
             }
             val unfilteredDef = async {
-                runCatching {
+                probeSafe {
                     apiClient.fetchOrderListPage(
                         pageNo = 1,
                         pageSize = 100,
@@ -1154,11 +1239,26 @@ class OrderRepository(
                         cookies = session.cookies,
                         apiPrefix = session.apiPrefix
                     )
-                }.getOrNull()
+                }
             }
             Triple(awaitingDef?.await(), preparingDef?.await(), unfilteredDef.await())
         }
         coroutineContext.ensureActive()
+
+        val awaitingProbe = awaitingOutcome?.first
+        val preparingProbe = preparingOutcome?.first
+        val unfilteredProbe = unfilteredOutcome.first
+
+        // If every launched probe failed due to network/transport errors, propagate the error immediately
+        val allProbesFailed = (probeAwaitingCandidate == null || awaitingProbe == null) &&
+            (probePreparingCandidate == null || preparingProbe == null) &&
+            unfilteredProbe == null
+        if (allProbesFailed) {
+            throw (unfilteredOutcome.second
+                ?: awaitingOutcome?.second
+                ?: preparingOutcome?.second
+                ?: IOException("无法连接订单服务器，请检查网络连接"))
+        }
 
         if (awaitingProbe?.isAuthError == true) {
             throw AuthExpiredException(awaitingProbe.msg.ifBlank { "登录已失效" })
@@ -1369,7 +1469,13 @@ class OrderRepository(
     }
 
     fun getCachedLogisticsSnapshot(): Map<String, List<String>> {
-        return logisticsCache.mapValues { it.value.numbers }
+        return synchronized(logisticsCacheLock) {
+            val out = LinkedHashMap<String, List<String>>(logisticsCache.size)
+            for ((orderId, parsed) in logisticsCache) {
+                out[orderId] = parsed.numbers
+            }
+            out
+        }
     }
 
     suspend fun enrichMissingLogisticsForOrders(
@@ -1379,12 +1485,14 @@ class OrderRepository(
         val targets = orders.filter { order ->
             order.id.isNotBlank() &&
                 order.listLogisticsNumbers.isEmpty() &&
-                !logisticsCache.containsKey(order.id)
+                !hasLogisticsCached(order.id)
         }
         if (targets.isEmpty()) return
 
         val session = sessionStore.loadSession()
-        if (session.token.isBlank() && session.cookies.isBlank()) return
+        if (session.token.isBlank() && session.cookies.isBlank()) {
+            throw AuthExpiredException("尚未登录")
+        }
 
         val total = targets.size
         val nextIndex = java.util.concurrent.atomic.AtomicInteger(0)
@@ -1405,10 +1513,13 @@ class OrderRepository(
                             cookies = session.cookies,
                             apiPrefix = session.apiPrefix
                         )
+                        val err = result.exceptionOrNull()
+                        if (err is AuthExpiredException) throw err
+                        if (err is CancellationException) throw err
                         val parsed = result.getOrNull()
                         val numbers = parsed?.numbers ?: emptyList()
                         if (parsed != null) {
-                            logisticsCache[order.id] = parsed
+                            putLogisticsCached(order.id, parsed)
                         }
                         val done = completedCount.incrementAndGet()
                         onOrderResolved(order.id, numbers, done, total)
@@ -1426,7 +1537,7 @@ class OrderRepository(
                 ParsedLogistics(order.listLogisticsNumbers, order.listLogisticsRawNote)
             )
         }
-        logisticsCache[order.id]?.let { return Result.success(it) }
+        getLogisticsCached(order.id)?.let { return Result.success(it) }
 
         val session = sessionStore.loadSession()
         if (session.token.isBlank() && session.cookies.isBlank()) {
@@ -1440,8 +1551,8 @@ class OrderRepository(
             apiPrefix = session.apiPrefix
         )
         result.getOrNull()?.let { parsed ->
-            logisticsCache[order.id] = parsed
-            persistCurrentSnapshot(session.account)
+            putLogisticsCached(order.id, parsed)
+            scheduleDebouncedSnapshotPersist(session.account)
         }
         return result
     }
@@ -1483,7 +1594,8 @@ class OrderRepository(
             if (order.id.isNotBlank()) {
                 detailCache[order.id] = bundle.detail
                 if (bundle.logistics.numbers.isNotEmpty() || bundle.logistics.rawNote.isNotBlank()) {
-                    logisticsCache[order.id] = bundle.logistics
+                    putLogisticsCached(order.id, bundle.logistics)
+                    scheduleDebouncedSnapshotPersist(session.account)
                 }
             }
             bundle.detail

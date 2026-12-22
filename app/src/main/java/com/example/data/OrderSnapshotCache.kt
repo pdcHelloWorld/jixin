@@ -146,11 +146,12 @@ class OrderSnapshotCache(private val context: Context) {
                 }
                 root.put("logistics", logisticsObj)
 
+                val jsonText = root.toString()
                 val target = snapshotFile()
                 val tmp = File(context.filesDir, "$SNAPSHOT_FILE_NAME.tmp")
-                tmp.writeText(root.toString(), Charsets.UTF_8)
+                tmp.writeText(jsonText, Charsets.UTF_8)
                 if (!tmp.renameTo(target)) {
-                    target.writeText(root.toString(), Charsets.UTF_8)
+                    target.writeText(jsonText, Charsets.UTF_8)
                     tmp.delete()
                 }
             }

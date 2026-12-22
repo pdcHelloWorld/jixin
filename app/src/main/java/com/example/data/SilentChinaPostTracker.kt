@@ -28,6 +28,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -38,6 +39,7 @@ import com.example.model.BatchQueryOutcome
 import kotlinx.coroutines.delay
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 private const val SILENT_CHINA_POST_URL = "https://dey.11185.cn/wx/#/waybillSearch"
 private const val DEFAULT_SENDER_PHONE_TAIL = "3796"
@@ -83,6 +85,7 @@ private const val DISABLE_WEBGL_JS = """
 private const val CLEAR_SILENT_POST_JS = """
 (function(){
   if(window.__silentPostTimer){clearInterval(window.__silentPostTimer);window.__silentPostTimer=null;}
+  if(window.__silentPostMutationTimer){clearTimeout(window.__silentPostMutationTimer);window.__silentPostMutationTimer=null;}
   if(window.__silentPostObserver){try{window.__silentPostObserver.disconnect();}catch(e){}window.__silentPostObserver=null;}
   if(window.__silentPostAutoState){window.__silentPostAutoState.done=true;}
 })();
@@ -177,6 +180,10 @@ private fun buildSilentChinaPostAutomationJs(
           }
 
           if (window.__silentPostTimer) window.clearInterval(window.__silentPostTimer);
+          if (window.__silentPostMutationTimer) {
+            window.clearTimeout(window.__silentPostMutationTimer);
+            window.__silentPostMutationTimer = null;
+          }
           if (window.__silentPostObserver) {
             try { window.__silentPostObserver.disconnect(); } catch (e) {}
           }
@@ -342,6 +349,10 @@ private fun buildSilentChinaPostAutomationJs(
             if (window.__silentPostTimer) {
               window.clearInterval(window.__silentPostTimer);
               window.__silentPostTimer = null;
+            }
+            if (window.__silentPostMutationTimer) {
+              window.clearTimeout(window.__silentPostMutationTimer);
+              window.__silentPostMutationTimer = null;
             }
             if (window.__silentPostObserver) {
               try { window.__silentPostObserver.disconnect(); } catch (e) {}
@@ -648,7 +659,11 @@ private fun buildSilentChinaPostAutomationJs(
           var observeTarget = document.body || document.documentElement;
           if (typeof MutationObserver === 'function' && observeTarget) {
             window.__silentPostObserver = new MutationObserver(function() {
-              tick();
+              if (state.done || window.__silentPostMutationTimer) return;
+              window.__silentPostMutationTimer = window.setTimeout(function() {
+                window.__silentPostMutationTimer = null;
+                tick();
+              }, 80);
             });
             window.__silentPostObserver.observe(observeTarget, {
               childList: true,
@@ -660,19 +675,20 @@ private fun buildSilentChinaPostAutomationJs(
     """.trimIndent()
 }
 
+private data class ActiveBridgeRequest(
+    val nonce: Int,
+    val trackingNumber: String,
+    val phoneTail: String,
+    val settled: AtomicBoolean = AtomicBoolean(false),
+    val searchSubmitted: AtomicBoolean = AtomicBoolean(false)
+)
+
 private class UnifiedBridgeSession(
     val mainHandler: Handler,
     val onProgress: (Int, String) -> Unit,
     val onOutcome: (Int, BatchQueryOutcome) -> Unit
 ) {
-    @Volatile
-    var activeNonce: Int = -1
-
-    @Volatile
-    var activeTrackingNumber: String = ""
-
-    @Volatile
-    var activePhoneTail: String = DEFAULT_SENDER_PHONE_TAIL
+    val activeRequest = AtomicReference<ActiveBridgeRequest?>(null)
 
     @Volatile
     var spaReady: Boolean = false
@@ -680,52 +696,62 @@ private class UnifiedBridgeSession(
     @Volatile
     var lastOutcomeWasClean: Boolean = false
 
-    @Volatile
-    var searchSubmittedForNonce: Int = -1
+    fun clearActiveRequest(): ActiveBridgeRequest? {
+        val prev = activeRequest.getAndSet(null)
+        prev?.settled?.set(true)
+        return prev
+    }
 
-    val settled = AtomicBoolean(true)
+    fun startRequest(nonce: Int, trackingNumber: String, phoneTail: String): ActiveBridgeRequest {
+        val next = ActiveBridgeRequest(
+            nonce = nonce,
+            trackingNumber = trackingNumber,
+            phoneTail = phoneTail
+        )
+        activeRequest.getAndSet(next)?.settled?.set(true)
+        return next
+    }
 
     @JavascriptInterface
     fun onSearchSubmitted() {
-        val nonce = activeNonce
-        if (nonce > 0) {
-            searchSubmittedForNonce = nonce
+        val req = activeRequest.get() ?: return
+        if (!req.settled.get()) {
+            req.searchSubmitted.set(true)
         }
     }
 
     @JavascriptInterface
     fun onProgressUpdate(message: String?) {
-        if (settled.get()) return
-        val nonce = activeNonce
+        val req = activeRequest.get() ?: return
+        if (req.settled.get()) return
         val text = message.orEmpty().trim()
-        if (nonce <= 0 || text.isBlank()) return
+        if (req.nonce <= 0 || text.isBlank()) return
         mainHandler.post {
-            if (!settled.get() && activeNonce == nonce) {
-                onProgress(nonce, text)
+            if (!req.settled.get() && activeRequest.get() === req) {
+                onProgress(req.nonce, text)
             }
         }
     }
 
     @JavascriptInterface
     fun onJsonPayload(rawJson: String?) {
-        if (settled.get()) return
-        val nonce = activeNonce
-        val trackingNo = activeTrackingNumber
+        val req = activeRequest.get() ?: return
+        if (req.settled.get()) return
         val payload = rawJson.orEmpty()
-        if (nonce <= 0 || trackingNo.isBlank() || payload.length < 16) return
+        if (req.nonce <= 0 || req.trackingNumber.isBlank() || payload.length < 16) return
 
-        val parsed = ChinaPostTraceParser.parseFromInterceptedJson(trackingNo, payload)
+        val parsed = ChinaPostTraceParser.parseFromInterceptedJson(req.trackingNumber, payload)
         if (parsed != null && parsed.traces.isNotEmpty()) {
-            if (settled.compareAndSet(false, true)) {
+            if (req.settled.compareAndSet(false, true)) {
                 lastOutcomeWasClean = true
-                mainHandler.post { onOutcome(nonce, BatchQueryOutcome.HasTrace(parsed)) }
+                mainHandler.post { onOutcome(req.nonce, BatchQueryOutcome.HasTrace(parsed)) }
             }
             return
         }
 
-        val notice = ChinaPostTraceParser.extractNoticeFromJson(payload, activePhoneTail)
+        val notice = ChinaPostTraceParser.extractNoticeFromJson(payload, req.phoneTail)
         if (notice != null && notice.message.isNotBlank()) {
-            if (settled.compareAndSet(false, true)) {
+            if (req.settled.compareAndSet(false, true)) {
                 val outcome = when (notice.kind) {
                     ChinaPostTraceParser.JsonNoticeKind.NO_TRACE -> {
                         lastOutcomeWasClean = true
@@ -736,49 +762,46 @@ private class UnifiedBridgeSession(
                         BatchQueryOutcome.Abnormal(notice.message)
                     }
                 }
-                mainHandler.post { onOutcome(nonce, outcome) }
+                mainHandler.post { onOutcome(req.nonce, outcome) }
             }
         }
     }
 
     @JavascriptInterface
     fun onDomTraces(domJson: String?) {
-        if (settled.get()) return
-        val nonce = activeNonce
-        val trackingNo = activeTrackingNumber
+        val req = activeRequest.get() ?: return
+        if (req.settled.get()) return
         val payload = domJson.orEmpty()
-        if (nonce <= 0 || trackingNo.isBlank() || payload.length < 8) return
-        val parsed = ChinaPostTraceParser.parseFromDomPayload(trackingNo, payload)
+        if (req.nonce <= 0 || req.trackingNumber.isBlank() || payload.length < 8) return
+        val parsed = ChinaPostTraceParser.parseFromDomPayload(req.trackingNumber, payload)
         if (parsed != null && parsed.traces.isNotEmpty()) {
-            if (settled.compareAndSet(false, true)) {
+            if (req.settled.compareAndSet(false, true)) {
                 lastOutcomeWasClean = true
-                mainHandler.post { onOutcome(nonce, BatchQueryOutcome.HasTrace(parsed)) }
+                mainHandler.post { onOutcome(req.nonce, BatchQueryOutcome.HasTrace(parsed)) }
             }
         }
     }
 
     @JavascriptInterface
     fun onNoTraceNotice(message: String?) {
-        if (settled.get()) return
-        val nonce = activeNonce
-        if (nonce <= 0) return
+        val req = activeRequest.get() ?: return
+        if (req.settled.get() || req.nonce <= 0) return
         val text = message.orEmpty().trim()
             .ifBlank { "暂未查询到该单号的物流轨迹（可能刚发货尚未上网）" }
-        if (settled.compareAndSet(false, true)) {
+        if (req.settled.compareAndSet(false, true)) {
             lastOutcomeWasClean = true
-            mainHandler.post { onOutcome(nonce, BatchQueryOutcome.NoTrace(text)) }
+            mainHandler.post { onOutcome(req.nonce, BatchQueryOutcome.NoTrace(text)) }
         }
     }
 
     @JavascriptInterface
     fun onFatalNotice(message: String?) {
-        if (settled.get()) return
-        val nonce = activeNonce
-        if (nonce <= 0) return
+        val req = activeRequest.get() ?: return
+        if (req.settled.get() || req.nonce <= 0) return
         val text = message.orEmpty().trim().ifBlank { "自动查询失败，请重试" }
-        if (settled.compareAndSet(false, true)) {
+        if (req.settled.compareAndSet(false, true)) {
             lastOutcomeWasClean = false
-            mainHandler.post { onOutcome(nonce, BatchQueryOutcome.Abnormal(text)) }
+            mainHandler.post { onOutcome(req.nonce, BatchQueryOutcome.Abnormal(text)) }
         }
     }
 }
@@ -800,6 +823,8 @@ fun UnifiedSilentChinaPostEngine(
     onProgress: (requestNonce: Int, statusText: String) -> Unit,
     onOutcome: (requestNonce: Int, outcome: BatchQueryOutcome) -> Unit
 ) {
+    val latestOnProgress by rememberUpdatedState(onProgress)
+    val latestOnOutcome by rememberUpdatedState(onOutcome)
     val normalizedPhoneTail = remember(phoneTail) {
         phoneTail.filter { it.isDigit() }.takeLast(4).ifBlank { DEFAULT_SENDER_PHONE_TAIL }
     }
@@ -810,11 +835,10 @@ fun UnifiedSilentChinaPostEngine(
         val bridgeSession = remember {
             UnifiedBridgeSession(
                 mainHandler = mainHandler,
-                onProgress = onProgress,
-                onOutcome = onOutcome
+                onProgress = { nonce, statusText -> latestOnProgress(nonce, statusText) },
+                onOutcome = { nonce, outcome -> latestOnOutcome(nonce, outcome) }
             )
         }
-        bridgeSession.activePhoneTail = normalizedPhoneTail
         var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
         LaunchedEffect(activeTrackingNumber, normalizedPhoneTail, requestNonce, forceFullReload, webViewRef) {
@@ -822,15 +846,13 @@ fun UnifiedSilentChinaPostEngine(
             val targetTracking = activeTrackingNumber?.trim().orEmpty()
 
             // Stop any previous in-flight JS timers cleanly
-            bridgeSession.settled.set(true)
+            bridgeSession.clearActiveRequest()
             runCatching {
                 view.evaluateJavascript(CLEAR_SILENT_POST_JS, null)
                 view.stopLoading()
             }
 
             if (targetTracking.isBlank() || requestNonce <= 0) {
-                bridgeSession.activeTrackingNumber = ""
-                bridgeSession.activeNonce = -1
                 // Keep SPA warm when idle after clean queries; reset only if previous query errored
                 if (!bridgeSession.lastOutcomeWasClean && bridgeSession.spaReady) {
                     bridgeSession.spaReady = false
@@ -845,23 +867,23 @@ fun UnifiedSilentChinaPostEngine(
                 bridgeSession.lastOutcomeWasClean &&
                 currentUrl.contains("11185.cn", ignoreCase = true)
 
+            val req = bridgeSession.startRequest(
+                nonce = requestNonce,
+                trackingNumber = targetTracking,
+                phoneTail = normalizedPhoneTail
+            )
+
             suspend fun startFullReloadPath() {
                 bridgeSession.spaReady = false
                 runCatching { view.loadUrl("about:blank") }
                 delay(180L)
-                if (bridgeSession.activeNonce != requestNonce || bridgeSession.settled.get()) return
-                onProgress(requestNonce, "正在打开中国邮政查询页…")
+                if (bridgeSession.activeRequest.get() !== req || req.settled.get()) return
+                latestOnProgress(requestNonce, "正在打开中国邮政查询页…")
                 runCatching { view.loadUrl(SILENT_CHINA_POST_URL) }
             }
 
-            bridgeSession.activeNonce = requestNonce
-            bridgeSession.activeTrackingNumber = targetTracking
-            bridgeSession.activePhoneTail = normalizedPhoneTail
-            bridgeSession.searchSubmittedForNonce = -1
-            bridgeSession.settled.set(false)
-
             if (canTryFastSpaReuse) {
-                onProgress(requestNonce, "正在复用热启引擎查询…")
+                latestOnProgress(requestNonce, "正在复用热启引擎查询…")
                 runCatching {
                     view.evaluateJavascript(
                         buildSilentChinaPostAutomationJs(
@@ -875,9 +897,9 @@ fun UnifiedSilentChinaPostEngine(
 
                 // Fast-path watchdog: if search wasn't submitted within 2.2s, safely fall back to full reload
                 delay(FAST_PATH_WATCHDOG_MS)
-                if (bridgeSession.activeNonce == requestNonce &&
-                    !bridgeSession.settled.get() &&
-                    bridgeSession.searchSubmittedForNonce != requestNonce
+                if (bridgeSession.activeRequest.get() === req &&
+                    !req.settled.get() &&
+                    !req.searchSubmitted.get()
                 ) {
                     runCatching {
                         view.evaluateJavascript(CLEAR_SILENT_POST_JS, null)
@@ -896,13 +918,13 @@ fun UnifiedSilentChinaPostEngine(
                 SILENT_QUERY_TIMEOUT_MS
             }
             delay(remainingTimeout)
-            if (bridgeSession.activeNonce == requestNonce && bridgeSession.settled.compareAndSet(false, true)) {
+            if (bridgeSession.activeRequest.get() === req && req.settled.compareAndSet(false, true)) {
                 bridgeSession.lastOutcomeWasClean = false
                 runCatching {
                     view.evaluateJavascript(CLEAR_SILENT_POST_JS, null)
                     view.stopLoading()
                 }
-                onOutcome(
+                latestOnOutcome(
                     requestNonce,
                     BatchQueryOutcome.Abnormal("自动查询超时，请重试或点击「跳转查询界面」查看")
                 )
@@ -943,18 +965,19 @@ fun UnifiedSilentChinaPostEngine(
                             if (currentUrl.contains("11185.cn", ignoreCase = true)) {
                                 bridgeSession.spaReady = true
                             }
-                            val trackingNo = bridgeSession.activeTrackingNumber
+                            val req = bridgeSession.activeRequest.get()
                             if (view != null &&
-                                !bridgeSession.settled.get() &&
-                                trackingNo.isNotBlank() &&
+                                req != null &&
+                                !req.settled.get() &&
+                                req.trackingNumber.isNotBlank() &&
                                 currentUrl.isNotBlank() &&
                                 !currentUrl.startsWith("about:blank")
                             ) {
                                 runCatching {
                                     view.evaluateJavascript(
                                         buildSilentChinaPostAutomationJs(
-                                            trackingNumber = trackingNo,
-                                            phoneTail = bridgeSession.activePhoneTail,
+                                            trackingNumber = req.trackingNumber,
+                                            phoneTail = req.phoneTail,
                                             fastReuseReset = false
                                         ),
                                         null
@@ -1032,15 +1055,15 @@ fun UnifiedSilentChinaPostEngine(
                                 detail: RenderProcessGoneDetail?
                             ): Boolean {
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                    val failedNonce = bridgeSession.activeNonce
+                                    val failedReq = bridgeSession.activeRequest.getAndSet(null)
                                     bridgeSession.spaReady = false
                                     bridgeSession.lastOutcomeWasClean = false
                                     destroySilentWebView(view, mainHandler)
                                     webViewRef = null
-                                    if (failedNonce > 0 && bridgeSession.settled.compareAndSet(false, true)) {
+                                    if (failedReq != null && failedReq.nonce > 0 && failedReq.settled.compareAndSet(false, true)) {
                                         mainHandler.post {
-                                            onOutcome(
-                                                failedNonce,
+                                            latestOnOutcome(
+                                                failedReq.nonce,
                                                 BatchQueryOutcome.Abnormal("后台查询组件已重置，请点击重试")
                                             )
                                         }
@@ -1056,7 +1079,7 @@ fun UnifiedSilentChinaPostEngine(
                     }
                 },
                 onRelease = { view ->
-                    bridgeSession.settled.set(true)
+                    bridgeSession.clearActiveRequest()
                     bridgeSession.spaReady = false
                     webViewRef = null
                     destroySilentWebView(view, mainHandler)

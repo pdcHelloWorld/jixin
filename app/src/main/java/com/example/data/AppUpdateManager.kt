@@ -9,20 +9,29 @@ import androidx.core.content.FileProvider
 import com.example.model.GitHubReleaseInfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 class AppUpdateManager(
-    private val context: Context
+    private val context: Context,
+    baseClient: OkHttpClient? = null
 ) {
     companion object {
         const val GITHUB_OWNER = "pdcHelloWorld"
@@ -34,6 +43,8 @@ class AppUpdateManager(
             "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"
         private const val RELEASES_LIST_API =
             "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases?per_page=5"
+
+        private val SAFE_FILE_NAME_REGEX = Regex("""[^A-Za-z0-9._-]""")
 
         private val CHINA_MIRROR_PREFIXES = listOf(
             "https://ghfast.top/",
@@ -72,22 +83,51 @@ class AppUpdateManager(
         fun formatBytes(bytes: Long): String {
             if (bytes <= 0L) return "0 B"
             val kb = bytes / 1024.0
-            if (kb < 1024.0) return String.format("%.0f KB", kb)
+            if (kb < 1024.0) return String.format(Locale.CHINA, "%.0f KB", kb)
             val mb = kb / 1024.0
-            return String.format("%.2f MB", mb)
+            return String.format(Locale.CHINA, "%.2f MB", mb)
+        }
+
+        /**
+         * Detects mirror error/rate-limit pages that return HTTP 200 with HTML/text/JSON instead of an APK.
+         */
+        internal fun isSuspiciousNonApkContentType(contentType: String?): Boolean {
+            val mime = contentType?.substringBefore(';')?.trim()?.lowercase(Locale.US).orEmpty()
+            if (mime.isBlank()) return false
+            return mime.startsWith("text/html") ||
+                mime.startsWith("text/plain") ||
+                mime.startsWith("application/json") ||
+                mime.startsWith("application/xml") ||
+                mime.startsWith("text/xml")
+        }
+
+        /**
+         * Verifies ZIP/APK local file header magic bytes (`PK\x03\x04`).
+         */
+        internal fun isValidApkHeader(bytes: ByteArray, length: Int): Boolean {
+            return length >= 4 &&
+                bytes[0] == 0x50.toByte() &&
+                bytes[1] == 0x4B.toByte() &&
+                bytes[2] == 0x03.toByte() &&
+                bytes[3] == 0x04.toByte()
         }
     }
 
-    private val apiClient = OkHttpClient.Builder()
+    private val apiClient: OkHttpClient = (baseClient?.newBuilder() ?: OkHttpClient.Builder())
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(12, TimeUnit.SECONDS)
+        .callTimeout(20, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
 
-    private val downloadClient = OkHttpClient.Builder()
+    private val downloadClient: OkHttpClient = (baseClient?.newBuilder() ?: OkHttpClient.Builder())
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(35, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        // Clear any inherited overall callTimeout so large APK downloads never time out mid-stream
+        .callTimeout(0, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
@@ -105,42 +145,73 @@ class AppUpdateManager(
         FAILED
     }
 
+    private suspend fun <T> executeCancellableApiCall(
+        request: Request,
+        parser: (response: Response, body: String) -> T
+    ): T = suspendCancellableCoroutine { cont ->
+        val call = apiClient.newCall(request)
+        cont.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) cont.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                try {
+                    val parsed = response.use { resp ->
+                        val body = resp.body?.string().orEmpty()
+                        parser(resp, body)
+                    }
+                    if (cont.isActive) cont.resume(parsed)
+                } catch (t: Throwable) {
+                    if (cont.isActive) cont.resumeWithException(t)
+                }
+            }
+        })
+    }
+
     suspend fun checkLatestRelease(currentVersionName: String): Result<CheckOutcome> =
         withContext(Dispatchers.IO) {
-            runCatching {
+            try {
                 val releaseJson = fetchLatestReleaseJson()
-                    ?: return@runCatching CheckOutcome.NoReleasesYet("GitHub 仓库尚未发布任何版本包")
+                    ?: return@withContext Result.success(
+                        CheckOutcome.NoReleasesYet("GitHub 仓库尚未发布任何版本包")
+                    )
 
                 val release = parseReleaseJson(releaseJson)
-                    ?: return@runCatching CheckOutcome.NoReleasesYet("最新 Release 中未找到可安装的 APK 文件")
+                    ?: return@withContext Result.success(
+                        CheckOutcome.NoReleasesYet("最新 Release 中未找到可安装的 APK 文件")
+                    )
 
-                if (compareVersions(release.versionName, currentVersionName) > 0) {
+                val outcome = if (compareVersions(release.versionName, currentVersionName) > 0) {
                     CheckOutcome.UpdateAvailable(release)
                 } else {
                     CheckOutcome.AlreadyLatest(release.tagName.ifBlank { "v${release.versionName}" })
                 }
+                Result.success(outcome)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Result.failure(t)
             }
         }
 
-    private fun fetchLatestReleaseJson(): JSONObject? {
+    private suspend fun fetchLatestReleaseJson(): JSONObject? {
         val latestReq = Request.Builder()
             .url(LATEST_RELEASE_API)
             .header("Accept", "application/vnd.github+json")
             .header("User-Agent", "YouxinOrders-Android")
             .build()
 
-        apiClient.newCall(latestReq).execute().use { resp ->
-            if (resp.isSuccessful) {
-                val text = resp.body?.string().orEmpty()
-                if (text.isNotBlank()) {
-                    return JSONObject(text)
-                }
-            } else if (resp.code == 403) {
-                throw IOException("GitHub 接口访问频次受限，请稍后再试")
-            } else if (resp.code != 404) {
-                throw IOException("检查更新失败 (HTTP ${resp.code})")
+        val latestObj = executeCancellableApiCall(latestReq) { resp, text ->
+            when {
+                resp.isSuccessful -> if (text.isNotBlank()) JSONObject(text) else null
+                resp.code == 403 -> throw IOException("GitHub 接口访问频次受限，请稍后再试")
+                resp.code == 404 -> null
+                else -> throw IOException("检查更新失败 (HTTP ${resp.code})")
             }
         }
+        if (latestObj != null) return latestObj
 
         // Fallback to releases list (covers prereleases or newly created releases)
         val listReq = Request.Builder()
@@ -149,21 +220,20 @@ class AppUpdateManager(
             .header("User-Agent", "YouxinOrders-Android")
             .build()
 
-        apiClient.newCall(listReq).execute().use { resp ->
+        return executeCancellableApiCall(listReq) { resp, text ->
             if (!resp.isSuccessful) {
-                if (resp.code == 404) return null
+                if (resp.code == 404) return@executeCancellableApiCall null
                 throw IOException("读取 GitHub 发布列表失败 (HTTP ${resp.code})")
             }
-            val text = resp.body?.string().orEmpty()
-            if (text.isBlank()) return null
+            if (text.isBlank()) return@executeCancellableApiCall null
             val array = JSONArray(text)
             for (i in 0 until array.length()) {
                 val obj = array.optJSONObject(i) ?: continue
                 if (!obj.optBoolean("draft", false)) {
-                    return obj
+                    return@executeCancellableApiCall obj
                 }
             }
-            return null
+            null
         }
     }
 
@@ -224,7 +294,7 @@ class AppUpdateManager(
         }
 
         val safeName = release.apkName
-            .replace(Regex("""[^A-Za-z0-9._-]"""), "_")
+            .replace(SAFE_FILE_NAME_REGEX, "_")
             .ifBlank { "youxin_${release.versionName}.apk" }
         val targetFile = File(updatesDir, safeName)
         val tempFile = File(updatesDir, "$safeName.part")
@@ -281,51 +351,86 @@ class AppUpdateManager(
             .header("User-Agent", "YouxinOrders-Android")
             .build()
 
-        downloadClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                throw IOException("下载失败 (HTTP ${resp.code})")
+        val call = downloadClient.newCall(req)
+        val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
+            if (cause is CancellationException) {
+                call.cancel()
             }
-            val body = resp.body ?: throw IOException("下载响应体为空")
-            val contentLength = body.contentLength()
-            val totalBytes = when {
-                contentLength > 0L -> contentLength
-                expectedTotalBytes > 0L -> expectedTotalBytes
-                else -> -1L
-            }
+        }
 
-            onProgress(0L, totalBytes.coerceAtLeast(0L), 0f, viaMirror)
+        try {
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IOException("下载失败 (HTTP ${resp.code})")
+                }
+                if (isSuspiciousNonApkContentType(resp.header("Content-Type"))) {
+                    throw IOException("镜像返回非有效安装包内容，正在切换线路…")
+                }
+                val body = resp.body ?: throw IOException("下载响应体为空")
+                val contentLength = body.contentLength()
+                val totalBytes = when {
+                    contentLength > 0L -> contentLength
+                    expectedTotalBytes > 0L -> expectedTotalBytes
+                    else -> -1L
+                }
 
-            body.byteStream().use { input ->
-                FileOutputStream(tempFile).use { output ->
-                    val buffer = ByteArray(16 * 1024)
-                    var downloaded = 0L
-                    var lastEmitMs = 0L
-                    while (true) {
-                        coroutineContext.ensureActive()
-                        val read = input.read(buffer)
-                        if (read == -1) break
-                        output.write(buffer, 0, read)
-                        downloaded += read
+                onProgress(0L, totalBytes.coerceAtLeast(0L), 0f, viaMirror)
 
-                        val now = System.currentTimeMillis()
-                        if (now - lastEmitMs >= 100L) {
-                            lastEmitMs = now
-                            val frac = if (totalBytes > 0L) {
-                                (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
-                            } else {
-                                0f
+                body.byteStream().use { input ->
+                    FileOutputStream(tempFile).use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        val headerBuf = ByteArray(4)
+                        var headerCollected = 0
+                        var headerValidated = false
+                        var downloaded = 0L
+                        var lastEmitMs = 0L
+                        while (true) {
+                            coroutineContext.ensureActive()
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            if (headerCollected < 4) {
+                                val need = minOf(4 - headerCollected, read)
+                                System.arraycopy(buffer, 0, headerBuf, headerCollected, need)
+                                headerCollected += need
+                                if (headerCollected == 4) {
+                                    if (!isValidApkHeader(headerBuf, headerCollected)) {
+                                        throw IOException("下载内容不是有效 APK 安装包，正在切换线路…")
+                                    }
+                                    headerValidated = true
+                                }
                             }
-                            onProgress(downloaded, totalBytes.coerceAtLeast(0L), frac, viaMirror)
+                            output.write(buffer, 0, read)
+                            downloaded += read
+
+                            val now = System.currentTimeMillis()
+                            if (now - lastEmitMs >= 100L) {
+                                lastEmitMs = now
+                                val frac = if (totalBytes > 0L) {
+                                    (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                                } else {
+                                    0f
+                                }
+                                onProgress(downloaded, totalBytes.coerceAtLeast(0L), frac, viaMirror)
+                            }
                         }
+                        output.flush()
+                        if (!headerValidated || downloaded <= 1024L) {
+                            throw IOException("下载的安装包数据异常，请重试")
+                        }
+                        if (contentLength > 0L && downloaded != contentLength) {
+                            throw IOException("安装包下载不完整，正在重试…")
+                        }
+                        val finalTotal = if (totalBytes > 0L) totalBytes else downloaded
+                        onProgress(downloaded, finalTotal, 1f, viaMirror)
                     }
-                    output.flush()
-                    if (downloaded <= 1024L) {
-                        throw IOException("下载的安装包数据异常，请重试")
-                    }
-                    val finalTotal = if (totalBytes > 0L) totalBytes else downloaded
-                    onProgress(downloaded, finalTotal, 1f, viaMirror)
                 }
             }
+        } catch (e: IOException) {
+            // If OkHttp aborted because the coroutine was cancelled, propagate CancellationException cleanly
+            coroutineContext.ensureActive()
+            throw e
+        } finally {
+            cancelHandle?.dispose()
         }
     }
 

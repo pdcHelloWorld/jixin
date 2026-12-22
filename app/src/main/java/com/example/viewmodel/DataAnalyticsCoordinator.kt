@@ -19,6 +19,7 @@ import com.example.model.PartyRankingItem
 import com.example.model.ProvinceBreakdownItem
 import com.example.model.StatusBreakdownItem
 import com.example.model.TrendBucket
+import com.example.util.BeijingTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -29,10 +30,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.text.SimpleDateFormat
 import java.util.Calendar
-import java.util.Date
-import java.util.Locale
 
 class DataAnalyticsCoordinator(
     private val repository: OrderRepository,
@@ -47,6 +45,7 @@ class DataAnalyticsCoordinator(
     private var fetchJob: Job? = null
     private var computeJob: Job? = null
     private var fetchGeneration: Long = 0L
+    private var computeGeneration: Long = 0L
 
     fun ensureLoaded() {
         val current = _uiState.value
@@ -187,6 +186,7 @@ class DataAnalyticsCoordinator(
 
     fun resetOnAccountSwitch() {
         fetchGeneration++
+        computeGeneration++
         fetchJob?.cancel()
         computeJob?.cancel()
         rawOrdersForCurrentRange = emptyList()
@@ -195,6 +195,7 @@ class DataAnalyticsCoordinator(
 
     private fun loadRange(range: AnalyticsTimeRange, forceRefresh: Boolean) {
         val generation = ++fetchGeneration
+        computeGeneration++
         fetchJob?.cancel()
         computeJob?.cancel()
         fetchJob = scope.launch {
@@ -222,6 +223,7 @@ class DataAnalyticsCoordinator(
                 if (fetchGeneration != generation) return@launch
                 rawOrdersForCurrentRange = orders
                 val stateSnapshot = _uiState.value
+                val compGen = ++computeGeneration
                 val computed = withContext(Dispatchers.Default) {
                     computeAnalytics(
                         allOrders = orders,
@@ -232,7 +234,7 @@ class DataAnalyticsCoordinator(
                         partySortMetric = stateSnapshot.partySortMetric
                     )
                 }
-                if (fetchGeneration != generation) return@launch
+                if (fetchGeneration != generation || computeGeneration != compGen) return@launch
                 _uiState.update {
                     it.copy(
                         isLoading = false,
@@ -281,6 +283,7 @@ class DataAnalyticsCoordinator(
         val orders = rawOrdersForCurrentRange
         val snapshot = _uiState.value
         if (!snapshot.hasLoadedOnce && orders.isEmpty()) return
+        val compGen = ++computeGeneration
         computeJob?.cancel()
         computeJob = scope.launch {
             val computed = withContext(Dispatchers.Default) {
@@ -293,6 +296,7 @@ class DataAnalyticsCoordinator(
                     partySortMetric = snapshot.partySortMetric
                 )
             }
+            if (computeGeneration != compGen) return@launch
             _uiState.update {
                 it.copy(
                     summary = computed.summary,
@@ -308,7 +312,7 @@ class DataAnalyticsCoordinator(
         }
     }
 
-    private data class ComputedAnalytics(
+    internal data class ComputedAnalytics(
         val summary: AnalyticsSummary,
         val trendBuckets: List<TrendBucket>,
         val trendGranularity: AnalyticsTrendGranularity,
@@ -319,12 +323,22 @@ class DataAnalyticsCoordinator(
         val provinceCountsInPeriod: Map<String, Int>
     )
 
+    private class CountAmountAcc(
+        var count: Int = 0,
+        var amount: Double = 0.0
+    ) {
+        fun add(price: Double) {
+            count++
+            amount += price
+        }
+    }
+
     companion object {
-        private const val HOUR_MS = 60L * 60L * 1000L
-        private const val DAY_MS = 24L * HOUR_MS
+        private const val HOUR_MS = BeijingTime.HOUR_MS
+        private const val DAY_MS = BeijingTime.DAY_MS
         private const val TOP_PARTY_LIMIT = 30
 
-        private fun computeAnalytics(
+        internal fun computeAnalytics(
             allOrders: List<OrderItem>,
             range: AnalyticsTimeRange,
             region: AnalyticsRegionFilter,
@@ -332,131 +346,124 @@ class DataAnalyticsCoordinator(
             partyRole: AnalyticsPartyRole,
             partySortMetric: AnalyticsRankSortMetric
         ): ComputedAnalytics {
+            val spanMs = range.spanMs
+            val granularity = when {
+                spanMs <= 36L * HOUR_MS -> AnalyticsTrendGranularity.HOURLY
+                spanMs > 45L * DAY_MS -> AnalyticsTrendGranularity.MONTHLY
+                else -> AnalyticsTrendGranularity.DAILY
+            }
+
             var nationalCount = 0
             var nationalAmount = 0.0
             var gdCount = 0
             var gdAmount = 0.0
             var nonGdCount = 0
             var nonGdAmount = 0.0
-            val provinceCountsMap = HashMap<String, Int>()
+            var orderCount = 0
+            var totalAmount = 0.0
 
-            val filtered = ArrayList<OrderItem>(allOrders.size)
+            val provinceCountsMap = HashMap<String, Int>(48)
+            val statusAcc = HashMap<String, CountAmountAcc>(16)
+            val provAcc = HashMap<String, CountAmountAcc>(48)
+            val partyAcc = HashMap<Pair<String, String>, CountAmountAcc>()
+            val trendAcc = HashMap<Long, CountAmountAcc>(64)
+
+            // Single pass over all orders: normalize each province once and accumulate all dimensions without Pair boxing
             for (order in allOrders) {
+                val price = order.price
                 nationalCount++
-                nationalAmount += order.price
+                nationalAmount += price
+
                 val normProv = ChinaProvinces.normalize(order.province)
                 provinceCountsMap[normProv] = (provinceCountsMap[normProv] ?: 0) + 1
                 if (normProv == ChinaProvinces.GUANGDONG) {
                     gdCount++
-                    gdAmount += order.price
+                    gdAmount += price
                 } else {
                     nonGdCount++
-                    nonGdAmount += order.price
+                    nonGdAmount += price
                 }
-                if (ChinaProvinces.matchesFilter(order.province, region)) {
-                    filtered.add(order)
-                }
-            }
 
-            val orderCount = filtered.size
-            val totalAmount = filtered.sumOf { it.price }
-            val avgPrice = if (orderCount > 0) totalAmount / orderCount else 0.0
+                if (!ChinaProvinces.matchesNormalizedFilter(normProv, region)) continue
 
-            // Status breakdown (all statuses)
-            val statusAcc = HashMap<String, Pair<Int, Double>>()
-            for (order in filtered) {
+                orderCount++
+                totalAmount += price
+
                 val statusLabel = order.statusName.trim().ifBlank { "其他状态" }
-                val prev = statusAcc[statusLabel]
-                statusAcc[statusLabel] = if (prev == null) {
-                    1 to order.price
-                } else {
-                    (prev.first + 1) to (prev.second + order.price)
-                }
-            }
-            val statusBreakdown = statusAcc.entries
-                .sortedWith(
-                    compareByDescending<Map.Entry<String, Pair<Int, Double>>> { it.value.first }
-                        .thenByDescending { it.value.second }
-                )
-                .map { (name, pair) ->
-                    val cnt = pair.first
-                    val amt = pair.second
-                    StatusBreakdownItem(
-                        statusName = name,
-                        orderCount = cnt,
-                        totalAmount = amt,
-                        avgPrice = if (cnt > 0) amt / cnt else 0.0,
-                        shareFraction = if (orderCount > 0) cnt.toFloat() / orderCount.toFloat() else 0f
-                    )
-                }
+                statusAcc.getOrPut(statusLabel) { CountAmountAcc() }.add(price)
 
-            // Province breakdown supporting 3-way sorting (订单数 / 合计总价 / 均价)
-            val provAcc = HashMap<String, Pair<Int, Double>>()
-            for (order in filtered) {
-                val normProv = ChinaProvinces.normalize(order.province)
-                val prev = provAcc[normProv]
-                provAcc[normProv] = if (prev == null) {
-                    1 to order.price
-                } else {
-                    (prev.first + 1) to (prev.second + order.price)
-                }
-            }
-            val provinceRaw = provAcc.entries.map { (provName, pair) ->
-                val cnt = pair.first
-                val amt = pair.second
-                val avg = if (cnt > 0) amt / cnt else 0.0
-                val share = if (orderCount > 0) cnt.toFloat() / orderCount.toFloat() else 0f
-                ProvinceBreakdownItem(
-                    provinceName = provName,
-                    shortName = ChinaProvinces.shortName(provName),
-                    orderCount = cnt,
-                    totalAmount = amt,
-                    avgPrice = avg,
-                    shareFraction = share
-                )
-            }
-            val provinceBreakdown = provinceRaw.sortedWith(
-                when (provinceSortMetric) {
-                    AnalyticsRankSortMetric.ORDER_COUNT ->
-                        compareByDescending<ProvinceBreakdownItem> { it.orderCount }
-                            .thenByDescending { it.totalAmount }
-                    AnalyticsRankSortMetric.TOTAL_AMOUNT ->
-                        compareByDescending<ProvinceBreakdownItem> { it.totalAmount }
-                            .thenByDescending { it.orderCount }
-                    AnalyticsRankSortMetric.AVG_PRICE ->
-                        compareByDescending<ProvinceBreakdownItem> { it.avgPrice }
-                            .thenByDescending { it.orderCount }
-                }
-            )
+                provAcc.getOrPut(normProv) { CountAmountAcc() }.add(price)
 
-            // Top 30 Sender / Receiver ranking grouped by (name, normalizedOrderProvince)
-            val partyAcc = HashMap<Pair<String, String>, Pair<Int, Double>>()
-            for (order in filtered) {
                 val rawName = when (partyRole) {
                     AnalyticsPartyRole.SENDER -> order.senderName
                     AnalyticsPartyRole.RECEIVER -> order.receiverName
                 }.trim()
-                if (rawName.isBlank() || rawName == "-") continue
-                val normProv = ChinaProvinces.normalize(order.province)
-                val key = rawName to normProv
-                val prev = partyAcc[key]
-                partyAcc[key] = if (prev == null) {
-                    1 to order.price
-                } else {
-                    (prev.first + 1) to (prev.second + order.price)
+                if (rawName.isNotEmpty() && rawName != "-") {
+                    partyAcc.getOrPut(rawName to normProv) { CountAmountAcc() }.add(price)
+                }
+
+                val ts = order.createTimeMs
+                if (ts != null) {
+                    val bucketKey = when (granularity) {
+                        AnalyticsTrendGranularity.HOURLY -> BeijingTime.hourBucketKey(ts)
+                        AnalyticsTrendGranularity.DAILY -> BeijingTime.dayBucketKey(ts)
+                        AnalyticsTrendGranularity.MONTHLY -> BeijingTime.monthBucketKey(ts)
+                    }
+                    trendAcc.getOrPut(bucketKey) { CountAmountAcc() }.add(price)
                 }
             }
+
+            val avgPrice = if (orderCount > 0) totalAmount / orderCount else 0.0
+
+            val statusBreakdown = statusAcc.entries
+                .sortedWith(
+                    compareByDescending<Map.Entry<String, CountAmountAcc>> { it.value.count }
+                        .thenByDescending { it.value.amount }
+                )
+                .map { (name, acc) ->
+                    StatusBreakdownItem(
+                        statusName = name,
+                        orderCount = acc.count,
+                        totalAmount = acc.amount,
+                        avgPrice = if (acc.count > 0) acc.amount / acc.count else 0.0,
+                        shareFraction = if (orderCount > 0) acc.count.toFloat() / orderCount.toFloat() else 0f
+                    )
+                }
+
+            val provinceBreakdown = provAcc.entries
+                .map { (provName, acc) ->
+                    ProvinceBreakdownItem(
+                        provinceName = provName,
+                        shortName = ChinaProvinces.shortName(provName),
+                        orderCount = acc.count,
+                        totalAmount = acc.amount,
+                        avgPrice = if (acc.count > 0) acc.amount / acc.count else 0.0,
+                        shareFraction = if (orderCount > 0) acc.count.toFloat() / orderCount.toFloat() else 0f
+                    )
+                }
+                .sortedWith(
+                    when (provinceSortMetric) {
+                        AnalyticsRankSortMetric.ORDER_COUNT ->
+                            compareByDescending<ProvinceBreakdownItem> { it.orderCount }
+                                .thenByDescending { it.totalAmount }
+                        AnalyticsRankSortMetric.TOTAL_AMOUNT ->
+                            compareByDescending<ProvinceBreakdownItem> { it.totalAmount }
+                                .thenByDescending { it.orderCount }
+                        AnalyticsRankSortMetric.AVG_PRICE ->
+                            compareByDescending<ProvinceBreakdownItem> { it.avgPrice }
+                                .thenByDescending { it.orderCount }
+                    }
+                )
+
             val partyRanking = partyAcc.entries
-                .map { (key, pair) ->
-                    val cnt = pair.first
-                    val amt = pair.second
+                .map { (key, acc) ->
                     PartyRankingItem(
                         name = key.first,
                         provinceName = key.second,
                         provinceShortName = ChinaProvinces.shortName(key.second),
-                        orderCount = cnt,
-                        totalAmount = amt,
-                        avgPrice = if (cnt > 0) amt / cnt else 0.0
+                        orderCount = acc.count,
+                        totalAmount = acc.amount,
+                        avgPrice = if (acc.count > 0) acc.amount / acc.count else 0.0
                     )
                 }
                 .sortedWith(
@@ -474,7 +481,7 @@ class DataAnalyticsCoordinator(
                 )
                 .take(TOP_PARTY_LIMIT)
 
-            val (buckets, granularity) = buildTrendBuckets(filtered, range)
+            val buckets = buildTrendBucketsFromAcc(trendAcc, granularity, range)
 
             val summary = AnalyticsSummary(
                 orderCount = orderCount,
@@ -501,136 +508,99 @@ class DataAnalyticsCoordinator(
             )
         }
 
-        private fun buildTrendBuckets(
-            orders: List<OrderItem>,
+        private fun buildTrendBucketsFromAcc(
+            acc: Map<Long, CountAmountAcc>,
+            granularity: AnalyticsTrendGranularity,
             range: AnalyticsTimeRange
-        ): Pair<List<TrendBucket>, AnalyticsTrendGranularity> {
-            val spanMs = range.spanMs
-            val useHourly = spanMs <= 36L * HOUR_MS
-            val useMonthly = !useHourly && spanMs > 45L * DAY_MS
-
-            val cal = Calendar.getInstance()
-            if (useHourly) {
-                val hourAxisFmt = SimpleDateFormat("HH时", Locale.CHINA)
-                val hourFullFmt = SimpleDateFormat("MM-dd HH:00", Locale.CHINA)
-                val keyFmt = SimpleDateFormat("yyyy-MM-dd-HH", Locale.CHINA)
-
-                val acc = HashMap<String, Pair<Int, Double>>()
-                for (o in orders) {
-                    val t = o.createTimeMs ?: continue
-                    val key = keyFmt.format(Date(t))
-                    val prev = acc[key]
-                    acc[key] = if (prev == null) 1 to o.price else (prev.first + 1) to (prev.second + o.price)
-                }
-
-                cal.timeInMillis = range.startMs
-                cal.set(Calendar.MINUTE, 0)
-                cal.set(Calendar.SECOND, 0)
-                cal.set(Calendar.MILLISECOND, 0)
-
-                val result = mutableListOf<TrendBucket>()
-                var guard = 0
-                while (cal.timeInMillis <= range.endMs && guard < 40) {
-                    val d = cal.time
-                    val key = keyFmt.format(d)
-                    val pair = acc[key]
-                    val cnt = pair?.first ?: 0
-                    val amt = pair?.second ?: 0.0
-                    result.add(
-                        TrendBucket(
-                            key = key,
-                            axisLabel = hourAxisFmt.format(d),
-                            fullLabel = hourFullFmt.format(d),
-                            orderCount = cnt,
-                            totalAmount = amt,
-                            avgPrice = if (cnt > 0) amt / cnt else 0.0
+        ): List<TrendBucket> {
+            val cal = BeijingTime.newCalendar(range.startMs)
+            return when (granularity) {
+                AnalyticsTrendGranularity.HOURLY -> {
+                    cal.set(Calendar.MINUTE, 0)
+                    cal.set(Calendar.SECOND, 0)
+                    cal.set(Calendar.MILLISECOND, 0)
+                    val result = ArrayList<TrendBucket>(36)
+                    var guard = 0
+                    while (cal.timeInMillis <= range.endMs && guard < 40) {
+                        val ms = cal.timeInMillis
+                        val bucket = acc[BeijingTime.hourBucketKey(ms)]
+                        val cnt = bucket?.count ?: 0
+                        val amt = bucket?.amount ?: 0.0
+                        result.add(
+                            TrendBucket(
+                                key = BeijingTime.formatYmdHourKey(ms),
+                                axisLabel = BeijingTime.formatHourAxis(ms),
+                                fullLabel = BeijingTime.formatShortDateHour(ms),
+                                orderCount = cnt,
+                                totalAmount = amt,
+                                avgPrice = if (cnt > 0) amt / cnt else 0.0
+                            )
                         )
-                    )
-                    cal.add(Calendar.HOUR_OF_DAY, 1)
-                    guard++
+                        cal.add(Calendar.HOUR_OF_DAY, 1)
+                        guard++
+                    }
+                    result
                 }
-                return result to AnalyticsTrendGranularity.HOURLY
-            }
 
-            if (useMonthly) {
-                val monthFmt = SimpleDateFormat("yyyy-MM", Locale.CHINA)
-                val axisFmt = SimpleDateFormat("yy/MM", Locale.CHINA)
-                val acc = HashMap<String, Pair<Int, Double>>()
-                for (o in orders) {
-                    val t = o.createTimeMs ?: continue
-                    val key = monthFmt.format(Date(t))
-                    val prev = acc[key]
-                    acc[key] = if (prev == null) 1 to o.price else (prev.first + 1) to (prev.second + o.price)
-                }
-                cal.timeInMillis = range.startMs
-                cal.set(Calendar.DAY_OF_MONTH, 1)
-                cal.set(Calendar.HOUR_OF_DAY, 0)
-                cal.set(Calendar.MINUTE, 0)
-                cal.set(Calendar.SECOND, 0)
-                cal.set(Calendar.MILLISECOND, 0)
-
-                val result = mutableListOf<TrendBucket>()
-                var guard = 0
-                while (cal.timeInMillis <= range.endMs && guard < 36) {
-                    val d = cal.time
-                    val key = monthFmt.format(d)
-                    val pair = acc[key]
-                    val cnt = pair?.first ?: 0
-                    val amt = pair?.second ?: 0.0
-                    result.add(
-                        TrendBucket(
-                            key = key,
-                            axisLabel = axisFmt.format(d),
-                            fullLabel = "${key}月",
-                            orderCount = cnt,
-                            totalAmount = amt,
-                            avgPrice = if (cnt > 0) amt / cnt else 0.0
+                AnalyticsTrendGranularity.MONTHLY -> {
+                    cal.set(Calendar.DAY_OF_MONTH, 1)
+                    cal.set(Calendar.HOUR_OF_DAY, 0)
+                    cal.set(Calendar.MINUTE, 0)
+                    cal.set(Calendar.SECOND, 0)
+                    cal.set(Calendar.MILLISECOND, 0)
+                    val result = ArrayList<TrendBucket>(24)
+                    var guard = 0
+                    while (cal.timeInMillis <= range.endMs && guard < 36) {
+                        val ms = cal.timeInMillis
+                        val bucket = acc[BeijingTime.monthBucketKey(ms)]
+                        val cnt = bucket?.count ?: 0
+                        val amt = bucket?.amount ?: 0.0
+                        val ymKey = BeijingTime.formatYm(ms)
+                        result.add(
+                            TrendBucket(
+                                key = ymKey,
+                                axisLabel = BeijingTime.formatYmShort(ms),
+                                fullLabel = "${ymKey}月",
+                                orderCount = cnt,
+                                totalAmount = amt,
+                                avgPrice = if (cnt > 0) amt / cnt else 0.0
+                            )
                         )
-                    )
-                    cal.add(Calendar.MONTH, 1)
-                    guard++
+                        cal.add(Calendar.MONTH, 1)
+                        guard++
+                    }
+                    result
                 }
-                return result to AnalyticsTrendGranularity.MONTHLY
-            }
 
-            val keyFmt = SimpleDateFormat("yyyy-MM-dd", Locale.CHINA)
-            val axisFmt = SimpleDateFormat("MM-dd", Locale.CHINA)
-            val acc = HashMap<String, Pair<Int, Double>>()
-            for (o in orders) {
-                val t = o.createTimeMs ?: continue
-                val key = keyFmt.format(Date(t))
-                val prev = acc[key]
-                acc[key] = if (prev == null) 1 to o.price else (prev.first + 1) to (prev.second + o.price)
+                AnalyticsTrendGranularity.DAILY -> {
+                    cal.set(Calendar.HOUR_OF_DAY, 0)
+                    cal.set(Calendar.MINUTE, 0)
+                    cal.set(Calendar.SECOND, 0)
+                    cal.set(Calendar.MILLISECOND, 0)
+                    val result = ArrayList<TrendBucket>(32)
+                    var guard = 0
+                    while (cal.timeInMillis <= range.endMs && guard < 50) {
+                        val ms = cal.timeInMillis
+                        val bucket = acc[BeijingTime.dayBucketKey(ms)]
+                        val cnt = bucket?.count ?: 0
+                        val amt = bucket?.amount ?: 0.0
+                        val ymdKey = BeijingTime.formatYmd(ms)
+                        result.add(
+                            TrendBucket(
+                                key = ymdKey,
+                                axisLabel = BeijingTime.formatMd(ms),
+                                fullLabel = ymdKey,
+                                orderCount = cnt,
+                                totalAmount = amt,
+                                avgPrice = if (cnt > 0) amt / cnt else 0.0
+                            )
+                        )
+                        cal.add(Calendar.DAY_OF_MONTH, 1)
+                        guard++
+                    }
+                    result
+                }
             }
-
-            cal.timeInMillis = range.startMs
-            cal.set(Calendar.HOUR_OF_DAY, 0)
-            cal.set(Calendar.MINUTE, 0)
-            cal.set(Calendar.SECOND, 0)
-            cal.set(Calendar.MILLISECOND, 0)
-
-            val result = mutableListOf<TrendBucket>()
-            var guard = 0
-            while (cal.timeInMillis <= range.endMs && guard < 50) {
-                val d = cal.time
-                val key = keyFmt.format(d)
-                val pair = acc[key]
-                val cnt = pair?.first ?: 0
-                val amt = pair?.second ?: 0.0
-                result.add(
-                    TrendBucket(
-                        key = key,
-                        axisLabel = axisFmt.format(d),
-                        fullLabel = key,
-                        orderCount = cnt,
-                        totalAmount = amt,
-                        avgPrice = if (cnt > 0) amt / cnt else 0.0
-                    )
-                )
-                cal.add(Calendar.DAY_OF_MONTH, 1)
-                guard++
-            }
-            return result to AnalyticsTrendGranularity.DAILY
         }
     }
 }
