@@ -323,7 +323,7 @@ object OrderJsonParser {
         return runCatching {
             val root = JSONObject(trimmed)
             val code = root.optInt("code", -1)
-            if (code != 1 && code != 200 && code != 0) return@runCatching null
+            if (code != 1 && code != 200) return@runCatching null
             val dataObj = root.optJSONObject("data")
             val dataString = if (dataObj == null) {
                 val rawData = root.opt("data")

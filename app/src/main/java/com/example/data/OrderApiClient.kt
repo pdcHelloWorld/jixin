@@ -155,6 +155,7 @@ class OrderApiClient {
                         .build()
 
                     val loginResult = executeCancellable(request) { response, body ->
+                        if (!response.isSuccessful) return@executeCancellable null
                         val token = OrderJsonParser.extractTokenFromLoginJson(body)
                         if (!token.isNullOrBlank()) {
                             val cookieHeader = response.headers("Set-Cookie")

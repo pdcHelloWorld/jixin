@@ -121,4 +121,16 @@ class OrderParserAndFilterTest {
         assertEquals(1, filtered.size)
         assertEquals("2", filtered.first().id)
     }
+
+    @Test
+    fun extractTokenFromLoginJson_rejectsErrorCodeZeroAndAcceptsValidCodes() {
+        val errorJson = """{"code":0,"msg":"账号或密码错误","data":"invalid_error_payload"}"""
+        assertNull(OrderJsonParser.extractTokenFromLoginJson(errorJson))
+
+        val validObjJson = """{"code":1,"msg":"登录成功","data":{"token":"Bearer abcdef123456"}}"""
+        assertEquals("abcdef123456", OrderJsonParser.extractTokenFromLoginJson(validObjJson))
+
+        val valid200Json = """{"code":200,"msg":"ok","data":{"access_token":"xyz987654321"}}"""
+        assertEquals("xyz987654321", OrderJsonParser.extractTokenFromLoginJson(valid200Json))
+    }
 }

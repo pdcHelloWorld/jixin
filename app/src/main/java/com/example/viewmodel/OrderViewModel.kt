@@ -51,6 +51,8 @@ data class OrdersUiState(
     val account: String = "",
     val password: String = "",
     val runSilentWebAuth: Boolean = false,
+    val silentWebAuthNonce: Int = 0,
+    val rejectedAuthTokens: Set<String> = emptySet(),
     val showInteractiveWebLogin: Boolean = false,
     val showAccountSheet: Boolean = false,
     val showCustomTimeSheet: Boolean = false,
@@ -154,10 +156,7 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
             }
         },
         onAuthExpired = {
-            viewModelScope.launch {
-                repository.clearAuthToken()
-                startAutoLogin()
-            }
+            handleAuthExpired()
         }
     )
     val batchUiState: StateFlow<BatchTrackingUiState> = batchCoordinator.uiState
@@ -166,10 +165,7 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
         repository = repository,
         scope = viewModelScope,
         onAuthExpired = {
-            viewModelScope.launch {
-                repository.clearAuthToken()
-                startAutoLogin()
-            }
+            handleAuthExpired()
         }
     )
     val analyticsUiState: StateFlow<AnalyticsUiState> = analyticsCoordinator.uiState
@@ -184,6 +180,10 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
     private var logisticsSearchJob: Job? = null
     private var updateCheckJob: Job? = null
     private var updateDownloadJob: Job? = null
+
+    private val rejectedAuthTokens = LinkedHashSet<String>()
+    private var consecutiveAuthRetries: Int = 0
+    private val silentAuthNonceCounter = AtomicInteger(0)
 
     private val trackingLikeRegex = Regex("""[A-Za-z0-9]{3,}""")
 
@@ -597,6 +597,7 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
         repository.evictStaleConnections()
         val currentTab = _uiState.value.selectedTab
         if (_uiState.value.authStatus == AuthStatus.NEEDS_MANUAL_LOGIN) {
+            consecutiveAuthRetries = 0
             startAutoLogin()
             return
         }
@@ -606,6 +607,7 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
     fun retryAfterError() {
         val state = _uiState.value
         if (state.authStatus == AuthStatus.NEEDS_MANUAL_LOGIN) {
+            consecutiveAuthRetries = 0
             startAutoLogin()
         } else {
             loadOrdersForTab(state.selectedTab, forceRefresh = true)
@@ -677,10 +679,13 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
             analyticsCoordinator.resetOnAccountSwitch()
             sharedTraceCache.clear()
             repository.saveCredentials(account, password)
+            rejectedAuthTokens.clear()
+            consecutiveAuthRetries = 0
             _uiState.update {
                 it.copy(
                     account = account.trim(),
                     password = password,
+                    rejectedAuthTokens = emptySet(),
                     showAccountSheet = false,
                     rawOrdersByTab = emptyMap(),
                     lastSyncMsByTab = emptyMap(),
@@ -905,9 +910,17 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onWebViewTokenCaptured(token: String, cookies: String, apiPrefix: String?) {
+        val cleanToken = token.trim()
+        if (cleanToken.length < 6 || cleanToken in rejectedAuthTokens) {
+            return
+        }
+        val fromInteractive = _uiState.value.showInteractiveWebLogin
+        if (fromInteractive) {
+            consecutiveAuthRetries = 0
+        }
         silentAuthTimeoutJob?.cancel()
         viewModelScope.launch {
-            repository.saveSessionToken(token, cookies, apiPrefix)
+            repository.saveSessionToken(cleanToken, cookies, apiPrefix)
             _uiState.update {
                 it.copy(
                     authStatus = AuthStatus.AUTHENTICATED,
@@ -982,7 +995,9 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                 },
                 onFailure = { error ->
                     if (error is AuthExpiredException) {
-                        val relogin = repository.attemptDirectLogin()
+                        val failedToken = repository.loadStoredSession().token
+                        recordRejectedToken(failedToken)
+                        val relogin = repository.attemptDirectLogin(rejectedAuthTokens.toSet())
                         if (relogin != null) {
                             val retry = repository.fetchLogisticsForOrder(order)
                             retry.fold(
@@ -1111,7 +1126,9 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                 },
                 onFailure = { error ->
                     if (error is AuthExpiredException) {
-                        val relogin = repository.attemptDirectLogin()
+                        val failedToken = repository.loadStoredSession().token
+                        recordRejectedToken(failedToken)
+                        val relogin = repository.attemptDirectLogin(rejectedAuthTokens.toSet())
                         if (relogin != null) {
                             val retry = repository.fetchFullOrderDetail(order = order, forceRefresh = true)
                             retry.fold(
@@ -1163,12 +1180,61 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun startAutoLogin() {
+    private fun recordRejectedToken(rawToken: String?) {
+        val clean = rawToken.orEmpty().trim()
+        if (clean.length < 6) return
+        if (rejectedAuthTokens.size >= 16) {
+            rejectedAuthTokens.firstOrNull()?.let { rejectedAuthTokens.remove(it) }
+        }
+        if (rejectedAuthTokens.add(clean)) {
+            _uiState.update { it.copy(rejectedAuthTokens = rejectedAuthTokens.toSet()) }
+        }
+    }
+
+    private fun handleAuthExpired() {
+        val currentState = _uiState.value
+        if (loginJob?.isActive == true || currentState.runSilentWebAuth || currentState.showInteractiveWebLogin) {
+            return
+        }
+        activeFetchGeneration++
+        activeFetchJob?.cancel()
+        prefetchJob?.cancel()
+        silentAuthTimeoutJob?.cancel()
+
+        loginJob = viewModelScope.launch {
+            val expiredToken = repository.loadStoredSession().token
+            recordRejectedToken(expiredToken)
+            repository.clearAuthToken()
+            consecutiveAuthRetries++
+            if (consecutiveAuthRetries > MAX_CONSECUTIVE_AUTO_LOGIN_RETRIES) {
+                _uiState.update {
+                    it.copy(
+                        authStatus = AuthStatus.NEEDS_MANUAL_LOGIN,
+                        runSilentWebAuth = false,
+                        isLoading = false,
+                        isRefreshing = false,
+                        scanProgress = ScanProgress(),
+                        errorMessage = "后台登录态连续失效（可能已在其他设备登录或需要验证码），已自动清理旧会话。请点击“重新加载”或“网页验证登录”。"
+                    )
+                }
+                return@launch
+            }
+            startAutoLoginInternal(skipDirectLogin = consecutiveAuthRetries >= 2)
+        }
+    }
+
+    private fun startAutoLogin(skipDirectLogin: Boolean = false) {
         activeFetchGeneration++
         activeFetchJob?.cancel()
         loginJob?.cancel()
         prefetchJob?.cancel()
         silentAuthTimeoutJob?.cancel()
+        loginJob = viewModelScope.launch {
+            startAutoLoginInternal(skipDirectLogin = skipDirectLogin)
+        }
+    }
+
+    private suspend fun startAutoLoginInternal(skipDirectLogin: Boolean) {
         _uiState.update { state ->
             val hasWarmData = state.rawOrdersByTab[state.selectedTab] != null
             state.copy(
@@ -1179,35 +1245,41 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                 scanProgress = ScanProgress(statusText = "正在自动登录寄信后台…")
             )
         }
-        loginJob = viewModelScope.launch {
-            val direct = repository.attemptDirectLogin()
-            if (direct != null) {
-                _uiState.update {
-                    it.copy(
-                        authStatus = AuthStatus.AUTHENTICATED,
-                        runSilentWebAuth = false
-                    )
-                }
-                loadOrdersForTab(_uiState.value.selectedTab, forceRefresh = true)
-            } else {
-                _uiState.update {
-                    it.copy(
-                        runSilentWebAuth = true,
-                        scanProgress = ScanProgress(statusText = "正在通过后台门户自动验证登录…")
-                    )
-                }
-                silentAuthTimeoutJob = viewModelScope.launch {
-                    delay(18_000L)
-                    if (_uiState.value.runSilentWebAuth && _uiState.value.authStatus != AuthStatus.AUTHENTICATED) {
-                        _uiState.update {
-                            it.copy(
-                                runSilentWebAuth = false,
-                                authStatus = AuthStatus.NEEDS_MANUAL_LOGIN,
-                                isLoading = false,
-                                isRefreshing = false,
-                                errorMessage = "自动登录超时（后台可能需要验证码或网络较慢），请点击“网页验证登录”完成一次登录。"
-                            )
-                        }
+        val direct = if (skipDirectLogin) {
+            null
+        } else {
+            repository.attemptDirectLogin(rejectedAuthTokens.toSet())
+        }
+        if (direct != null) {
+            _uiState.update {
+                it.copy(
+                    authStatus = AuthStatus.AUTHENTICATED,
+                    runSilentWebAuth = false
+                )
+            }
+            loadOrdersForTab(_uiState.value.selectedTab, forceRefresh = true)
+        } else {
+            val nextNonce = silentAuthNonceCounter.incrementAndGet()
+            _uiState.update {
+                it.copy(
+                    runSilentWebAuth = true,
+                    silentWebAuthNonce = nextNonce,
+                    rejectedAuthTokens = rejectedAuthTokens.toSet(),
+                    scanProgress = ScanProgress(statusText = "正在通过后台门户自动验证登录…")
+                )
+            }
+            silentAuthTimeoutJob = viewModelScope.launch {
+                delay(18_000L)
+                if (_uiState.value.runSilentWebAuth && _uiState.value.authStatus != AuthStatus.AUTHENTICATED) {
+                    _uiState.update {
+                        it.copy(
+                            runSilentWebAuth = false,
+                            authStatus = AuthStatus.NEEDS_MANUAL_LOGIN,
+                            isLoading = false,
+                            isRefreshing = false,
+                            scanProgress = ScanProgress(),
+                            errorMessage = "自动登录超时（后台可能需要验证码或网络较慢），请点击“网页验证登录”完成一次登录。"
+                        )
                     }
                 }
             }
@@ -1246,6 +1318,7 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 )
                 if (activeFetchGeneration != generation) return@launch
+                consecutiveAuthRetries = 0
                 val cachedLogistics = repository.getCachedLogisticsSnapshot()
                 _uiState.update { state ->
                     val updatedRaw = state.rawOrdersByTab + (tab to cached.orders)
@@ -1283,8 +1356,7 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                 throw e
             } catch (_: AuthExpiredException) {
                 if (activeFetchGeneration != generation) return@launch
-                repository.clearAuthToken()
-                startAutoLogin()
+                handleAuthExpired()
             } catch (e: Exception) {
                 if (activeFetchGeneration != generation) return@launch
                 _uiState.update { state ->
@@ -1400,6 +1472,8 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     companion object {
+        private const val MAX_CONSECUTIVE_AUTO_LOGIN_RETRIES = 2
+
         fun filterOrders(
             orders: List<OrderItem>,
             provinceScope: ProvinceScope,

@@ -72,6 +72,8 @@ class SessionStore(private val context: Context) {
             prefs[Keys.TOKEN] = token.trim()
             if (cookies.isNotBlank()) {
                 prefs[Keys.COOKIES] = cookies.trim()
+            } else {
+                prefs.remove(Keys.COOKIES)
             }
             if (apiPrefix != null) {
                 prefs[Keys.API_PREFIX] = apiPrefix.trim()
@@ -83,6 +85,7 @@ class SessionStore(private val context: Context) {
         context.sessionDataStore.edit { prefs ->
             prefs.remove(Keys.TOKEN)
             prefs.remove(Keys.COOKIES)
+            prefs.remove(Keys.API_PREFIX)
         }
     }
 
@@ -92,6 +95,7 @@ class SessionStore(private val context: Context) {
             prefs[Keys.PASSWORD] = password
             prefs.remove(Keys.TOKEN)
             prefs.remove(Keys.COOKIES)
+            prefs.remove(Keys.API_PREFIX)
         }
     }
 }

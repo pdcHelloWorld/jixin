@@ -126,6 +126,7 @@ class OrderRepository(
 
     suspend fun saveCredentials(account: String, password: String) {
         sessionStore.saveCredentials(account, password)
+        clearPortalWebViewAuthState()
         invalidateAllCaches()
         logisticsCache.clear()
         detailCache.clear()
@@ -134,6 +135,7 @@ class OrderRepository(
 
     suspend fun clearAuthToken() {
         sessionStore.clearToken()
+        clearPortalWebViewAuthState()
         invalidateAllCaches()
     }
 
@@ -158,9 +160,11 @@ class OrderRepository(
         return entry
     }
 
-    suspend fun attemptDirectLogin(): DirectLoginResult? {
+    suspend fun attemptDirectLogin(rejectedTokens: Set<String> = emptySet()): DirectLoginResult? {
+        evictStaleConnections()
         val session = sessionStore.loadSession()
         val result = apiClient.tryDirectLogin(session.account, session.password) ?: return null
+        if (result.token in rejectedTokens) return null
         sessionStore.saveAuthToken(
             token = result.token,
             cookies = result.cookies,

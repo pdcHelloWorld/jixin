@@ -63,6 +63,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -400,6 +401,57 @@ fun OrdersScreen(
                     onAccountClick = viewModel::openAccountSheet
                 )
 
+                if (uiState.authStatus == AuthStatus.NEEDS_MANUAL_LOGIN &&
+                    uiState.filteredOrders.isNotEmpty() &&
+                    !uiState.errorMessage.isNullOrBlank()
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                            .testTag("auth_expired_inline_banner")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = uiState.errorMessage ?: "登录状态已失效，当前展示为本地缓存订单",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                OutlinedButton(
+                                    onClick = viewModel::retryAfterError,
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("banner_retry_login_button")
+                                ) {
+                                    Text(text = stringResource(R.string.action_retry))
+                                }
+                                Button(
+                                    onClick = viewModel::openInteractiveWebLogin,
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("banner_web_login_button")
+                                ) {
+                                    Text(text = stringResource(R.string.action_web_login))
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Adaptive Content Body
                 BoxWithConstraints(
                     modifier = Modifier
@@ -589,12 +641,15 @@ fun OrdersScreen(
 
         // Silent offscreen WebView fallback for automatic portal login (kept outside backdrop layer)
         if (uiState.runSilentWebAuth) {
-            SilentWebViewAutoLogin(
-                account = uiState.account,
-                password = uiState.password,
-                onTokenCaptured = viewModel::onWebViewTokenCaptured,
-                onRendererCrash = viewModel::onSilentWebViewCrash
-            )
+            key(uiState.silentWebAuthNonce) {
+                SilentWebViewAutoLogin(
+                    account = uiState.account,
+                    password = uiState.password,
+                    rejectedTokens = uiState.rejectedAuthTokens,
+                    onTokenCaptured = viewModel::onWebViewTokenCaptured,
+                    onRendererCrash = viewModel::onSilentWebViewCrash
+                )
+            }
         }
 
         // Unified, single-instance warm China Post engine shared by Home Sheet and Batch Tracking
@@ -788,6 +843,7 @@ fun OrdersScreen(
         InteractiveWebLoginDialog(
             account = uiState.account,
             password = uiState.password,
+            rejectedTokens = uiState.rejectedAuthTokens,
             onTokenCaptured = viewModel::onWebViewTokenCaptured,
             onRendererCrash = viewModel::onInteractiveWebViewCrash,
             onDismiss = viewModel::dismissInteractiveWebLogin

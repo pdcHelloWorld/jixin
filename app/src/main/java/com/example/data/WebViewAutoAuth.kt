@@ -12,6 +12,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.Box
@@ -33,7 +34,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,13 +48,46 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
 
 private const val ALLOWED_HOST = "yzwadmin.youjixin.asia"
 
+/**
+ * Surgically clears stale auth cookies and WebStorage (localStorage / IndexedDB) ONLY for the
+ * Youxin admin portal origin without disturbing third-party cookies (such as China Post 11185).
+ */
+fun clearPortalWebViewAuthState() {
+    runCatching {
+        val cookieManager = CookieManager.getInstance()
+        val origins = listOf(OrderApiClient.BASE_ORIGIN, "https://$ALLOWED_HOST")
+        for (origin in origins) {
+            val rawCookies = cookieManager.getCookie(origin).orEmpty()
+            if (rawCookies.isNotBlank()) {
+                rawCookies.split(';')
+                    .mapNotNull { part -> part.substringBefore('=').trim().takeIf(String::isNotBlank) }
+                    .distinct()
+                    .forEach { cookieName ->
+                        cookieManager.setCookie(
+                            origin,
+                            "$cookieName=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/"
+                        )
+                    }
+            }
+        }
+        cookieManager.flush()
+    }
+    runCatching {
+        val webStorage = WebStorage.getInstance()
+        webStorage.deleteOrigin(OrderApiClient.BASE_ORIGIN)
+        webStorage.deleteOrigin("https://$ALLOWED_HOST")
+    }
+}
+
 private class AuthJsBridge(
     private val mainHandler: Handler,
+    private val rejectedTokens: Set<String>,
     private val onTokenCaptured: (token: String, cookies: String, apiPrefix: String?) -> Unit
 ) {
     private val delivered = AtomicBoolean(false)
@@ -65,6 +98,7 @@ private class AuthJsBridge(
             .replace(Regex("""^Bearer\s+""", RegexOption.IGNORE_CASE), "")
             .trim()
         if (cleanToken.length < 6) return
+        if (cleanToken in rejectedTokens) return
         if (!delivered.compareAndSet(false, true)) return
         val cookies = runCatching {
             CookieManager.getInstance().getCookie(OrderApiClient.BASE_ORIGIN).orEmpty()
@@ -96,9 +130,68 @@ private fun safelyDestroyWebView(webView: WebView?, mainHandler: Handler? = null
     }, 350L)
 }
 
-private fun buildAutoLoginInjectionJs(account: String, password: String, autoSubmit: Boolean): String {
+/**
+ * Synchronously purges stale auth keys from localStorage, sessionStorage, and document.cookie
+ * inside the loaded page. Returns "1" if stale auth data existed or the SPA already redirected
+ * away from /login (meaning we must reload /admin123/login cleanly so Vue boots with empty state).
+ */
+private fun buildPurgePortalStorageJs(): String = """
+    (function() {
+      var needsReload = false;
+      function wipeStorage(storage) {
+        if (!storage) return;
+        try {
+          var keysToRemove = [];
+          for (var i = 0; i < storage.length; i++) {
+            var k = storage.key(i);
+            if (!k) continue;
+            if (/token|auth|admin|user|session|login/i.test(k)) {
+              var val = storage.getItem(k);
+              if (/token|auth/i.test(k) && val && String(val).trim().length > 0) {
+                needsReload = true;
+              }
+              keysToRemove.push(k);
+            }
+          }
+          for (var j = 0; j < keysToRemove.length; j++) {
+            storage.removeItem(keysToRemove[j]);
+          }
+        } catch (e) {}
+      }
+      wipeStorage(window.localStorage);
+      wipeStorage(window.sessionStorage);
+      try {
+        var rawCookies = document.cookie ? document.cookie.split(';') : [];
+        for (var c = 0; c < rawCookies.length; c++) {
+          var eq = rawCookies[c].indexOf('=');
+          var name = (eq > -1 ? rawCookies[c].slice(0, eq) : rawCookies[c]).trim();
+          if (name) {
+            document.cookie = name + '=; Max-Age=0; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/';
+          }
+        }
+      } catch (e) {}
+      try {
+        var path = String(window.location.pathname || '').toLowerCase();
+        var hasPasswordInput = !!document.querySelector('input[type="password"]');
+        if (path.indexOf('login') === -1 && !hasPasswordInput) {
+          needsReload = true;
+        }
+      } catch (e) {}
+      return needsReload ? '1' : '0';
+    })();
+""".trimIndent()
+
+private fun buildAutoLoginInjectionJs(
+    account: String,
+    password: String,
+    autoSubmit: Boolean,
+    rejectedTokens: Set<String>
+): String {
     val quotedAccount = JSONObject.quote(account)
     val quotedPassword = JSONObject.quote(password)
+    val rejectedJson = JSONArray().apply {
+        rejectedTokens.forEach { put(it) }
+    }.toString()
     return """
         (function() {
           if (window.__youxinAutoAuthInstalled) return;
@@ -106,6 +199,11 @@ private fun buildAutoLoginInjectionJs(account: String, password: String, autoSub
           var targetAccount = $quotedAccount;
           var targetPassword = $quotedPassword;
           var shouldAutoSubmit = ${if (autoSubmit) "true" else "false"};
+          var rejectedList = $rejectedJson;
+          var rejectedMap = Object.create(null);
+          for (var r = 0; r < rejectedList.length; r++) {
+            rejectedMap[String(rejectedList[r] || '').trim()] = true;
+          }
           var detectedPrefix = '';
           var submitted = false;
 
@@ -122,10 +220,32 @@ private fun buildAutoLoginInjectionJs(account: String, password: String, autoSub
             return String(s || '').replace(/^Bearer\s+/i, '').trim();
           }
 
+          function isRejected(token) {
+            return !token || token.length < 6 || !!rejectedMap[token];
+          }
+
           function reportToken(token) {
             var cleaned = cleanToken(token);
-            if (cleaned && cleaned.length >= 6 && window.YouxinAuthBridge) {
+            if (isRejected(cleaned)) return;
+            if (window.YouxinAuthBridge) {
               window.YouxinAuthBridge.onAuthCaptured(cleaned, detectedPrefix);
+            }
+          }
+
+          function extractTokenFromJsonResponse(text) {
+            try {
+              var root = JSON.parse(String(text || ''));
+              if (!root || typeof root !== 'object') return '';
+              var code = Number(root.code);
+              if (code !== 1 && code !== 200) return '';
+              var data = root.data;
+              if (typeof data === 'string') return cleanToken(data);
+              if (data && typeof data === 'object') {
+                return cleanToken(data.token || data.access_token || data.admin_token || '');
+              }
+              return cleanToken(root.token || root.access_token || '');
+            } catch (e) {
+              return '';
             }
           }
 
@@ -136,7 +256,7 @@ private fun buildAutoLoginInjectionJs(account: String, password: String, autoSub
               try {
                 var v = storage.getItem(keys[i]);
                 var c = cleanToken(v);
-                if (c) return c;
+                if (!isRejected(c)) return c;
               } catch (e) {}
             }
             try {
@@ -144,7 +264,7 @@ private fun buildAutoLoginInjectionJs(account: String, password: String, autoSub
                 var k = storage.key(j);
                 if (k && /token/i.test(k)) {
                   var c2 = cleanToken(storage.getItem(k));
-                  if (c2) return c2;
+                  if (!isRejected(c2)) return c2;
                 }
               }
             } catch (e) {}
@@ -170,31 +290,65 @@ private fun buildAutoLoginInjectionJs(account: String, password: String, autoSub
           if (window.XMLHttpRequest) {
             var origOpen = XMLHttpRequest.prototype.open;
             XMLHttpRequest.prototype.open = function(m, url) {
+              this.__youxinUrl = String(url || '');
               inspectUrlForPrefix(url);
               return origOpen.apply(this, arguments);
             };
             var origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
             XMLHttpRequest.prototype.setRequestHeader = function(k, v) {
-              if (/^(token|authorization)$/i.test(String(k || ''))) {
+              if ((!shouldAutoSubmit || submitted) && /^(token|authorization)$/i.test(String(k || ''))) {
                 reportToken(v);
               }
               return origSetHeader.apply(this, arguments);
+            };
+            var origSend = XMLHttpRequest.prototype.send;
+            XMLHttpRequest.prototype.send = function() {
+              var xhr = this;
+              try {
+                if (/login/i.test(String(xhr.__youxinUrl || ''))) {
+                  xhr.addEventListener('load', function() {
+                    try {
+                      if (xhr.status >= 200 && xhr.status < 300) {
+                        var tok = extractTokenFromJsonResponse(xhr.responseText);
+                        if (tok) reportToken(tok);
+                      }
+                    } catch (e) {}
+                  });
+                }
+              } catch (e) {}
+              return origSend.apply(this, arguments);
             };
           }
 
           if (window.fetch) {
             var origFetch = window.fetch;
             window.fetch = function(input, init) {
+              var url = '';
               try {
-                var url = typeof input === 'string' ? input : (input && input.url);
+                url = typeof input === 'string' ? input : (input && input.url) || '';
                 inspectUrlForPrefix(url);
-                if (init && init.headers) {
+                if ((!shouldAutoSubmit || submitted) && init && init.headers) {
                   var h = new Headers(init.headers);
                   var t = h.get('token') || h.get('authorization');
                   if (t) reportToken(t);
                 }
               } catch (e) {}
-              return origFetch.apply(this, arguments);
+              var promise = origFetch.apply(this, arguments);
+              try {
+                if (/login/i.test(String(url || '')) && promise && typeof promise.then === 'function') {
+                  promise.then(function(resp) {
+                    try {
+                      if (resp && resp.ok && typeof resp.clone === 'function') {
+                        resp.clone().text().then(function(txt) {
+                          var tok = extractTokenFromJsonResponse(txt);
+                          if (tok) reportToken(tok);
+                        }).catch(function() {});
+                      }
+                    } catch (e) {}
+                  }).catch(function() {});
+                }
+              } catch (e) {}
+              return promise;
             };
           }
 
@@ -212,10 +366,14 @@ private fun buildAutoLoginInjectionJs(account: String, password: String, autoSub
           }
 
           function tryFillAndLogin() {
-            var existing = inspectStorage(window.localStorage) || inspectStorage(window.sessionStorage);
-            if (existing) {
-              reportToken(existing);
-              return;
+            // Only accept a storage token after form submission (silent mode) or in interactive mode
+            // where storage was already purged clean before the user logged in.
+            if (!shouldAutoSubmit || submitted) {
+              var existing = inspectStorage(window.localStorage) || inspectStorage(window.sessionStorage);
+              if (existing) {
+                reportToken(existing);
+                return;
+              }
             }
             if (submitted) return;
             var pwdInput = document.querySelector('input[type="password"]');
@@ -263,6 +421,7 @@ private fun buildAutoLoginInjectionJs(account: String, password: String, autoSub
 fun SilentWebViewAutoLogin(
     account: String,
     password: String,
+    rejectedTokens: Set<String> = emptySet(),
     onTokenCaptured: (token: String, cookies: String, apiPrefix: String?) -> Unit,
     onRendererCrash: () -> Unit
 ) {
@@ -277,6 +436,7 @@ fun SilentWebViewAutoLogin(
     ) {
         AndroidView(
             factory = { context ->
+                clearPortalWebViewAuthState()
                 WebView(context).apply {
                     // Use software rendering for hidden WebView to avoid emulator GPU/SwiftShader crashes
                     setLayerType(View.LAYER_TYPE_SOFTWARE, null)
@@ -290,6 +450,7 @@ fun SilentWebViewAutoLogin(
                         password = password,
                         autoSubmit = true,
                         blockImages = true,
+                        rejectedTokens = rejectedTokens,
                         onTokenCaptured = onTokenCaptured,
                         onRendererCrash = {
                             safelyDestroyWebView(webViewRef, mainHandler)
@@ -316,6 +477,7 @@ fun SilentWebViewAutoLogin(
 fun InteractiveWebLoginDialog(
     account: String,
     password: String,
+    rejectedTokens: Set<String> = emptySet(),
     onTokenCaptured: (token: String, cookies: String, apiPrefix: String?) -> Unit,
     onRendererCrash: () -> Unit,
     onDismiss: () -> Unit
@@ -364,6 +526,7 @@ fun InteractiveWebLoginDialog(
                 }
                 AndroidView(
                     factory = { context ->
+                        clearPortalWebViewAuthState()
                         WebView(context).apply {
                             setLayerType(View.LAYER_TYPE_SOFTWARE, null)
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -376,6 +539,7 @@ fun InteractiveWebLoginDialog(
                                 password = password,
                                 autoSubmit = false,
                                 blockImages = false,
+                                rejectedTokens = rejectedTokens,
                                 onPageFinishedCallback = { isPageLoading = false },
                                 onTokenCaptured = onTokenCaptured,
                                 onRendererCrash = {
@@ -407,15 +571,17 @@ private fun configureSecurePortalWebView(
     password: String,
     autoSubmit: Boolean,
     blockImages: Boolean,
+    rejectedTokens: Set<String>,
     onPageFinishedCallback: () -> Unit = {},
     onTokenCaptured: (token: String, cookies: String, apiPrefix: String?) -> Unit,
     onRendererCrash: () -> Unit
 ) {
     CookieManager.getInstance().setAcceptCookie(true)
+    runCatching { webView.clearCache(true) }
     webView.settings.apply {
         javaScriptEnabled = true
         domStorageEnabled = true
-        cacheMode = WebSettings.LOAD_DEFAULT
+        cacheMode = WebSettings.LOAD_NO_CACHE
         allowFileAccess = false
         allowContentAccess = false
         if (blockImages) {
@@ -424,10 +590,11 @@ private fun configureSecurePortalWebView(
         }
     }
     webView.addJavascriptInterface(
-        AuthJsBridge(mainHandler, onTokenCaptured),
+        AuthJsBridge(mainHandler, rejectedTokens, onTokenCaptured),
         "YouxinAuthBridge"
     )
     val crashReported = AtomicBoolean(false)
+    val purgedStaleStorage = AtomicBoolean(false)
     webView.webViewClient = object : WebViewClient() {
         override fun shouldOverrideUrlLoading(
             view: WebView?,
@@ -442,9 +609,29 @@ private fun configureSecurePortalWebView(
 
         override fun onPageFinished(view: WebView?, url: String?) {
             super.onPageFinished(view, url)
-            onPageFinishedCallback()
-            val js = buildAutoLoginInjectionJs(account, password, autoSubmit)
-            view?.evaluateJavascript(js, null)
+            if (view == null) return
+            if (purgedStaleStorage.compareAndSet(false, true)) {
+                view.evaluateJavascript(buildPurgePortalStorageJs()) { rawResult ->
+                    val needsCleanReload = rawResult?.contains("1") == true
+                    if (needsCleanReload) {
+                        val normalizedCurrent = url?.substringBefore('?')?.trimEnd('/').orEmpty()
+                        val normalizedLogin = OrderApiClient.ADMIN_LOGIN_PAGE_URL.trimEnd('/')
+                        if (normalizedCurrent == normalizedLogin) {
+                            view.reload()
+                        } else {
+                            view.loadUrl(OrderApiClient.ADMIN_LOGIN_PAGE_URL)
+                        }
+                    } else {
+                        onPageFinishedCallback()
+                        val js = buildAutoLoginInjectionJs(account, password, autoSubmit, rejectedTokens)
+                        view.evaluateJavascript(js, null)
+                    }
+                }
+            } else {
+                onPageFinishedCallback()
+                val js = buildAutoLoginInjectionJs(account, password, autoSubmit, rejectedTokens)
+                view.evaluateJavascript(js, null)
+            }
         }
 
         override fun onRenderProcessGone(
