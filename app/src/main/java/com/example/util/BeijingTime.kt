@@ -23,10 +23,15 @@ object BeijingTime {
         """^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2})(?::(\d{2})(?::(\d{2}))?)?)?"""
     )
 
-    private val threadCalendar = ThreadLocal.withInitial { Calendar.getInstance(TIME_ZONE) }
-    private val utcCalendar = ThreadLocal.withInitial { Calendar.getInstance(TimeZone.getTimeZone("UTC")) }
+    private inline fun <T> threadLocalOf(crossinline initial: () -> T): ThreadLocal<T> =
+        object : ThreadLocal<T>() {
+            override fun initialValue(): T = initial()
+        }
 
-    private fun formatter(pattern: String): ThreadLocal<SimpleDateFormat> = ThreadLocal.withInitial {
+    private val threadCalendar = threadLocalOf { Calendar.getInstance(TIME_ZONE) }
+    private val utcCalendar = threadLocalOf { Calendar.getInstance(TimeZone.getTimeZone("UTC")) }
+
+    private fun formatter(pattern: String): ThreadLocal<SimpleDateFormat> = threadLocalOf {
         SimpleDateFormat(pattern, Locale.CHINA).apply {
             timeZone = TIME_ZONE
         }

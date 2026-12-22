@@ -60,10 +60,13 @@ class OrderApiClient {
         get() = client
 
     /**
-     * Evicts idle pooled TCP connections (useful when resuming from background or before a manual retry).
+     * Evicts idle pooled TCP connections on OkHttp's background executor so callers on the
+     * Android Main Thread never trigger NetworkOnMainThreadException when closing TLS sockets.
      */
     fun evictIdleConnections() {
-        client.connectionPool.evictAll()
+        client.dispatcher.executorService.execute {
+            runCatching { client.connectionPool.evictAll() }
+        }
     }
 
     private suspend fun <T> executeCancellable(
@@ -114,8 +117,10 @@ class OrderApiClient {
             } catch (e: IOException) {
                 lastError = e
                 if (attempt < maxAttempts) {
-                    // Drop any stale/half-open keep-alive sockets so the retry opens a clean TCP connection
-                    client.connectionPool.evictAll()
+                    // Drop any stale/half-open keep-alive sockets on IO thread so the retry opens a clean TCP connection
+                    withContext(Dispatchers.IO) {
+                        runCatching { client.connectionPool.evictAll() }
+                    }
                 }
             }
         }

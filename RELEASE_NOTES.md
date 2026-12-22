@@ -1,5 +1,11 @@
 # 邮信订单更新日志
 
+## v1.2.7
+
+- **紧急修复 v1.2.6 冷启动及手动刷新闪退问题**：
+  - 根因定位：v1.2.6 将 GitHub 更新检查（HTTPS）与订单后台接口共用同一个 OkHttp 连接池后，启动自动登录、切回前台或点击手动刷新时在主线程同步清理空闲连接，关闭空闲 HTTPS TLS Socket 触发 Android `NetworkOnMainThreadException` 导致闪退
+  - 修复方案：将连接池清理改为在 OkHttp 后台线程池异步执行，并将更新检查的 HTTPS 连接池与订单接口连接池隔离（继续复用后台线程池）；同时修复 `BeijingTime` 在 Android 7.0/7.1（API 24~25）设备上的 `ThreadLocal.withInitial` 兼容性隐患
+
 ## v1.2.6
 
 - **全量深度盘查与核心逻辑 Bug 修复**：

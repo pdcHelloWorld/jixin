@@ -15,6 +15,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -113,7 +114,12 @@ class AppUpdateManager(
         }
     }
 
+    // Keep GitHub HTTPS TLS sockets in a dedicated lightweight pool so OrderApiClient evictions
+    // never close or contend with update-check/APK download connections (while sharing Dispatcher).
+    private val updateConnectionPool = ConnectionPool(2, 30, TimeUnit.SECONDS)
+
     private val apiClient: OkHttpClient = (baseClient?.newBuilder() ?: OkHttpClient.Builder())
+        .connectionPool(updateConnectionPool)
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(12, TimeUnit.SECONDS)
@@ -123,6 +129,7 @@ class AppUpdateManager(
         .build()
 
     private val downloadClient: OkHttpClient = (baseClient?.newBuilder() ?: OkHttpClient.Builder())
+        .connectionPool(updateConnectionPool)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(35, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)

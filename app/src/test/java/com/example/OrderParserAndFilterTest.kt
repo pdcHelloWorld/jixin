@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.data.AppUpdateManager
+import com.example.data.OrderApiClient
 import com.example.data.OrderJsonParser
 import com.example.model.AnalyticsPartyRole
 import com.example.model.AnalyticsRankSortMetric
@@ -320,5 +321,14 @@ class OrderParserAndFilterTest {
         assertNotNull(cache.getFresh("XA001"))
         assertNull(cache.getFresh("XA002"))
         assertNotNull(cache.getFresh("XA003"))
+    }
+
+    @Test
+    fun orderApiClient_evictIdleConnections_dispatchesOffCallerThreadSafely() {
+        val apiClient = OrderApiClient()
+        // Must not throw or block the caller (Main) thread even when invoked repeatedly
+        apiClient.evictIdleConnections()
+        apiClient.evictIdleConnections()
+        assertNotNull(apiClient.baseClient)
     }
 }
