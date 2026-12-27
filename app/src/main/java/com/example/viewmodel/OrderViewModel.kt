@@ -69,6 +69,7 @@ data class OrdersUiState(
         OrderTab.RECENT_SHIPPED to TimeFilterState()
     ),
     val lastSyncMsByTab: Map<OrderTab, Long> = emptyMap(),
+    val scrollToTopEpochByTab: Map<OrderTab, Long> = emptyMap(),
     val filteredOrders: List<OrderItem> = emptyList(),
     val totalFilteredAmount: Double = 0.0,
     val errorMessage: String? = null,
@@ -1387,6 +1388,16 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                         searchQuery = state.searchQuery,
                         resolvedLogistics = mergedLogistics
                     )
+                    val otherTab = if (tab == OrderTab.PENDING_SHIPMENT) {
+                        OrderTab.RECENT_SHIPPED
+                    } else {
+                        OrderTab.PENDING_SHIPMENT
+                    }
+                    val updatedScrollEpochs = if (forceRefresh) {
+                        nextScrollEpochs(state.scrollToTopEpochByTab, tab, otherTab)
+                    } else {
+                        nextScrollEpochs(state.scrollToTopEpochByTab, tab)
+                    }
                     state.copy(
                         authStatus = AuthStatus.AUTHENTICATED,
                         isLoading = false,
@@ -1395,6 +1406,7 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                         resolvedLogisticsByOrderId = mergedLogistics,
                         rawOrdersByTab = updatedRaw,
                         lastSyncMsByTab = updatedSync,
+                        scrollToTopEpochByTab = updatedScrollEpochs,
                         filteredOrders = filtered,
                         totalFilteredAmount = filtered.sumOf { it.price },
                         errorMessage = null
@@ -1404,7 +1416,10 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                 if (current.searchQuery.isNotBlank()) {
                     maybeEnrichLogisticsForSearch(current.searchQuery, tab, current.selectedProvinceScope)
                 }
-                scheduleBackgroundPrefetchOtherTab(completedTab = tab)
+                scheduleBackgroundPrefetchOtherTab(
+                    completedTab = tab,
+                    forceRefreshOther = forceRefresh
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (_: AuthExpiredException) {
@@ -1428,14 +1443,21 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * Silently prefetches the inactive OrderTab at low priority right after the active tab syncs
      * so switching between 待发货 and 近两天已发货 is instantaneous with zero spinner wait.
+     * When [forceRefreshOther] is true (e.g. manual or foreground auto-refresh), forces a fresh
+     * sync of the inactive tab and jumps its scroll position to the newest order as well.
      */
-    private fun scheduleBackgroundPrefetchOtherTab(completedTab: OrderTab) {
+    private fun scheduleBackgroundPrefetchOtherTab(
+        completedTab: OrderTab,
+        forceRefreshOther: Boolean = false
+    ) {
         val otherTab = if (completedTab == OrderTab.PENDING_SHIPMENT) {
             OrderTab.RECENT_SHIPPED
         } else {
             OrderTab.PENDING_SHIPMENT
         }
-        if (repository.getCachedOrders(otherTab, maxAgeMs = OrderRepository.PREFETCH_SKIP_TTL_MS) != null) {
+        if (!forceRefreshOther &&
+            repository.getCachedOrders(otherTab, maxAgeMs = OrderRepository.PREFETCH_SKIP_TTL_MS) != null
+        ) {
             return
         }
         if (batchUiState.value.isPreparingOrders || batchUiState.value.isBatchRunning) {
@@ -1451,7 +1473,7 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                 val cached = repository.fetchOrdersForTab(
                     tab = otherTab,
                     activeProvinceScope = activeProvince,
-                    forceRefresh = false,
+                    forceRefresh = forceRefreshOther,
                     onProgress = {}
                 )
                 val cachedLogistics = repository.getCachedLogisticsSnapshot()
@@ -1474,6 +1496,7 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                     state.copy(
                         rawOrdersByTab = updatedRaw,
                         lastSyncMsByTab = updatedSync,
+                        scrollToTopEpochByTab = nextScrollEpochs(state.scrollToTopEpochByTab, otherTab),
                         resolvedLogisticsByOrderId = mergedLogistics,
                         filteredOrders = filtered,
                         totalFilteredAmount = if (activeTab == otherTab) filtered.sumOf { it.price } else state.totalFilteredAmount
@@ -1485,6 +1508,17 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                 // Silent best-effort prefetch: never surface errors for background tab warm-up
             }
         }
+    }
+
+    private fun nextScrollEpochs(
+        current: Map<OrderTab, Long>,
+        vararg tabs: OrderTab
+    ): Map<OrderTab, Long> {
+        val next = LinkedHashMap(current)
+        for (tab in tabs) {
+            next[tab] = (next[tab] ?: 0L) + 1L
+        }
+        return next
     }
 
     private fun applyFilterStateForTab(tab: OrderTab, newFilter: TimeFilterState) {

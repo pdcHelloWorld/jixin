@@ -781,13 +781,16 @@ private fun ExpandedKpiCard(
 @Composable
 fun FloatingLiquidOrderTabBar(
     backdrop: LiquidGlassBackdropState?,
+    selectedTab: OrderTab,
     tabPositionProvider: () -> Float,
     tabCounts: Map<OrderTab, Int>,
     onSelectTab: (OrderTab) -> Unit,
+    onDoubleTapActiveTab: (OrderTab) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isDark = isSystemInDarkTheme()
     val tabs = OrderTab.entries
+    val activeIndex = tabs.indexOf(selectedTab).coerceAtLeast(0)
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val isCompactWidth = maxWidth < 360.dp
@@ -795,10 +798,14 @@ fun FloatingLiquidOrderTabBar(
 
         LiquidGlassBottomTabBar(
             tabCount = tabs.size,
+            activeIndex = activeIndex,
             backdrop = backdrop,
             tabPositionProvider = tabPositionProvider,
             onSelectIndex = { index ->
                 tabs.getOrNull(index)?.let(onSelectTab)
+            },
+            onDoubleTapActiveIndex = { index ->
+                tabs.getOrNull(index)?.let(onDoubleTapActiveTab)
             }
         ) { livePosition ->
             FloatingOrderTabItem(

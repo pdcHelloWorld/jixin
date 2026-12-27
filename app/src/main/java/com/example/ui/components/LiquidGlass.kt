@@ -220,6 +220,38 @@ fun Modifier.liquidGlassSurface(
 }
 
 /**
+ * Tracks double-taps strictly on the currently active bottom tab.
+ * Switching from another tab or scrubbing horizontally resets the tracker so a tab-switch tap
+ * is never mistaken for the first tap of a double-tap.
+ */
+internal class ActiveTabDoubleTapTracker(
+    private val doubleTapTimeoutMs: Long = 400L
+) {
+    private var lastTappedActiveIndex: Int = -1
+    private var lastTapUptimeMs: Long = 0L
+
+    fun onTap(tappedIndex: Int, activeIndex: Int, uptimeMs: Long): Boolean {
+        if (tappedIndex != activeIndex) {
+            reset()
+            return false
+        }
+        val elapsed = uptimeMs - lastTapUptimeMs
+        if (lastTappedActiveIndex == tappedIndex && elapsed in 0L..doubleTapTimeoutMs) {
+            reset()
+            return true
+        }
+        lastTappedActiveIndex = tappedIndex
+        lastTapUptimeMs = uptimeMs
+        return false
+    }
+
+    fun reset() {
+        lastTappedActiveIndex = -1
+        lastTapUptimeMs = 0L
+    }
+}
+
+/**
  * Pure floating Liquid Glass bottom tab capsule with a crisp, 1:1 finger-tracking indicator pill.
  * Keeps Kyant0's translucent Liquid Glass outer shell without any water-droplet magnifying lens
  * or scale-up distortion.
@@ -230,6 +262,8 @@ fun LiquidGlassBottomTabBar(
     backdrop: LiquidGlassBackdropState?,
     tabPositionProvider: () -> Float,
     onSelectIndex: (Int) -> Unit,
+    activeIndex: Int = -1,
+    onDoubleTapActiveIndex: (Int) -> Unit = {},
     modifier: Modifier = Modifier,
     content: @Composable RowScope.(livePosition: Float) -> Unit
 ) {
@@ -241,6 +275,11 @@ fun LiquidGlassBottomTabBar(
     var barWidthPx by remember { mutableIntStateOf(0) }
     var isDraggingScrub by remember { mutableStateOf(false) }
     var scrubbedPosition by remember { mutableFloatStateOf(0f) }
+
+    val latestActiveIndex by androidx.compose.runtime.rememberUpdatedState(activeIndex)
+    val latestOnSelectIndex by androidx.compose.runtime.rememberUpdatedState(onSelectIndex)
+    val latestOnDoubleTapActiveIndex by androidx.compose.runtime.rememberUpdatedState(onDoubleTapActiveIndex)
+    val doubleTapTracker = remember { ActiveTabDoubleTapTracker(doubleTapTimeoutMs = 400L) }
 
     val gapPx = with(density) { 4.dp.toPx() }
 
@@ -297,12 +336,18 @@ fun LiquidGlassBottomTabBar(
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
                         if (!change.pressed) {
-                            val finalIdx = if (movedHorizontally) {
-                                scrubbedPosition.roundToInt().coerceIn(0, tabCount - 1)
+                            if (movedHorizontally) {
+                                doubleTapTracker.reset()
+                                val finalIdx = scrubbedPosition.roundToInt().coerceIn(0, tabCount - 1)
+                                latestOnSelectIndex(finalIdx)
                             } else {
-                                (lastX / slotW).toInt().coerceIn(0, tabCount - 1)
+                                val finalIdx = (lastX / slotW).toInt().coerceIn(0, tabCount - 1)
+                                if (doubleTapTracker.onTap(finalIdx, latestActiveIndex, change.uptimeMillis)) {
+                                    latestOnDoubleTapActiveIndex(finalIdx)
+                                } else {
+                                    latestOnSelectIndex(finalIdx)
+                                }
                             }
-                            onSelectIndex(finalIdx)
                             break
                         }
                         val dx = abs(change.position.x - down.position.x)

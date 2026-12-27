@@ -16,6 +16,7 @@ import com.example.model.TimeFilterState
 import com.example.model.TimePreset
 import com.example.model.TrackingResult
 import com.example.model.TrackingTraceNode
+import com.example.ui.components.ActiveTabDoubleTapTracker
 import com.example.util.BeijingTime
 import com.example.viewmodel.BatchTrackingCoordinator
 import com.example.viewmodel.DataAnalyticsCoordinator
@@ -330,5 +331,31 @@ class OrderParserAndFilterTest {
         apiClient.evictIdleConnections()
         apiClient.evictIdleConnections()
         assertNotNull(apiClient.baseClient)
+    }
+
+    @Test
+    fun activeTabDoubleTapTracker_onlyTriggersWhenDoubleTappingCurrentlyActiveTab() {
+        val tracker = ActiveTabDoubleTapTracker(doubleTapTimeoutMs = 400L)
+
+        // While on tab 0 (待发货): double-tapping tab 0 triggers jump-to-top
+        assertFalse(tracker.onTap(tappedIndex = 0, activeIndex = 0, uptimeMs = 1000L))
+        assertTrue(tracker.onTap(tappedIndex = 0, activeIndex = 0, uptimeMs = 1220L))
+        // Immediate 3rd tap must not re-trigger without another pair
+        assertFalse(tracker.onTap(tappedIndex = 0, activeIndex = 0, uptimeMs = 1350L))
+
+        // While on tab 0: tapping inactive tab 1 switches tab (tap 1), so a quick follow-up tap
+        // on tab 1 is only the first tap on tab 1 and must NOT trigger double-tap yet
+        assertFalse(tracker.onTap(tappedIndex = 1, activeIndex = 0, uptimeMs = 2000L))
+        assertFalse(tracker.onTap(tappedIndex = 1, activeIndex = 1, uptimeMs = 2150L))
+        // A second tap while already on tab 1 within timeout DOES trigger
+        assertTrue(tracker.onTap(tappedIndex = 1, activeIndex = 1, uptimeMs = 2380L))
+
+        // Taps exceeding timeout must not trigger
+        assertFalse(tracker.onTap(tappedIndex = 1, activeIndex = 1, uptimeMs = 3000L))
+        assertFalse(tracker.onTap(tappedIndex = 1, activeIndex = 1, uptimeMs = 3500L))
+
+        // Reset (e.g. horizontal scrub) clears pending tap
+        tracker.reset()
+        assertFalse(tracker.onTap(tappedIndex = 1, activeIndex = 1, uptimeMs = 3600L))
     }
 }

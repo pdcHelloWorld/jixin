@@ -77,11 +77,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -129,6 +131,7 @@ fun OrdersScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     val density = LocalDensity.current
+    val hapticFeedback = LocalHapticFeedback.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val searchFocusRequester = remember { FocusRequester() }
@@ -223,12 +226,56 @@ fun OrdersScreen(
             }
     }
 
-    // Automatically restore header if the active filtered list becomes empty
+    suspend fun scrollTabToTop(tab: OrderTab, smooth: Boolean) {
+        val listState = if (tab == OrderTab.PENDING_SHIPMENT) pendingListState else shippedListState
+        val gridState = if (tab == OrderTab.PENDING_SHIPMENT) pendingGridState else shippedGridState
+        if (smooth && listState.layoutInfo.visibleItemsInfo.isNotEmpty()) {
+            if (listState.firstVisibleItemIndex > 12) {
+                listState.scrollToItem(12, 0)
+            }
+            listState.animateScrollToItem(0, 0)
+        } else {
+            listState.scrollToItem(0, 0)
+        }
+        if (smooth && gridState.layoutInfo.visibleItemsInfo.isNotEmpty()) {
+            if (gridState.firstVisibleItemIndex > 12) {
+                gridState.scrollToItem(12, 0)
+            }
+            gridState.animateScrollToItem(0, 0)
+        } else {
+            gridState.scrollToItem(0, 0)
+        }
+        if (latestSelectedTab == tab) {
+            animateCollapseTo(0f)
+        }
+    }
+
+    // Automatically restore header if the active filtered list becomes empty or is already at top
     LaunchedEffect(uiState.filteredOrders.isEmpty(), uiState.selectedTab) {
         val activeList = if (uiState.selectedTab == OrderTab.PENDING_SHIPMENT) pendingListState else shippedListState
         val activeGrid = if (uiState.selectedTab == OrderTab.PENDING_SHIPMENT) pendingGridState else shippedGridState
-        if ((uiState.filteredOrders.isEmpty() || (!activeList.canScrollForward && !activeGrid.canScrollForward && activeList.firstVisibleItemIndex == 0 && activeGrid.firstVisibleItemIndex == 0)) && collapseFraction > 0f) {
+        val isAtTop = activeList.firstVisibleItemIndex == 0 &&
+            activeList.firstVisibleItemScrollOffset == 0 &&
+            activeGrid.firstVisibleItemIndex == 0 &&
+            activeGrid.firstVisibleItemScrollOffset == 0
+        if ((uiState.filteredOrders.isEmpty() || isAtTop) && collapseFraction > 0f) {
             animateCollapseTo(0f)
+        }
+    }
+
+    // Jump to newest order whenever 待发货 finishes any auto/manual/background refresh
+    val pendingScrollEpoch = uiState.scrollToTopEpochByTab[OrderTab.PENDING_SHIPMENT] ?: 0L
+    LaunchedEffect(pendingScrollEpoch) {
+        if (pendingScrollEpoch > 0L) {
+            scrollTabToTop(OrderTab.PENDING_SHIPMENT, smooth = false)
+        }
+    }
+
+    // Jump to newest order whenever 近两天已发货 finishes any auto/manual/background refresh
+    val shippedScrollEpoch = uiState.scrollToTopEpochByTab[OrderTab.RECENT_SHIPPED] ?: 0L
+    LaunchedEffect(shippedScrollEpoch) {
+        if (shippedScrollEpoch > 0L) {
+            scrollTabToTop(OrderTab.RECENT_SHIPPED, smooth = false)
         }
     }
 
@@ -665,6 +712,7 @@ fun OrdersScreen(
         // Layer 2: Floating Liquid Glass Bottom Tab Bar hovering directly over scrolling order cards
         FloatingLiquidOrderTabBar(
             backdrop = ordersPageBackdrop,
+            selectedTab = uiState.selectedTab,
             tabPositionProvider = {
                 (pagerState.currentPage + pagerState.currentPageOffsetFraction)
                     .coerceIn(0f, (orderTabs.size - 1).toFloat())
@@ -682,6 +730,14 @@ fun OrdersScreen(
                                 stiffness = Spring.StiffnessMedium
                             )
                         )
+                    }
+                }
+            },
+            onDoubleTapActiveTab = { tab ->
+                if (tab == latestSelectedTab) {
+                    hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    scope.launch {
+                        scrollTabToTop(tab, smooth = true)
                     }
                 }
             },
