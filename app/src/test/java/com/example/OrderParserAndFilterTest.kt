@@ -17,6 +17,7 @@ import com.example.model.TimePreset
 import com.example.model.TrackingResult
 import com.example.model.TrackingTraceNode
 import com.example.ui.components.ActiveTabDoubleTapTracker
+import com.example.ui.components.splitOrderDateTime
 import com.example.util.BeijingTime
 import com.example.viewmodel.BatchTrackingCoordinator
 import com.example.viewmodel.DataAnalyticsCoordinator
@@ -357,5 +358,14 @@ class OrderParserAndFilterTest {
         // Reset (e.g. horizontal scrub) clears pending tap
         tracker.reset()
         assertFalse(tracker.onTap(tappedIndex = 1, activeIndex = 1, uptimeMs = 3600L))
+    }
+
+    @Test
+    fun splitOrderDateTime_splitsDateAndClockCleanlyForTwoLineLayout() {
+        assertEquals("2026-12-28" to "14:20:51", splitOrderDateTime("2026-12-28 14:20:51"))
+        assertEquals("2026-12-28" to "14:20:51", splitOrderDateTime("  2026-12-28T14:20:51  "))
+        assertNull(splitOrderDateTime("2026-12-28"))
+        assertNull(splitOrderDateTime("—"))
+        assertNull(splitOrderDateTime(""))
     }
 }

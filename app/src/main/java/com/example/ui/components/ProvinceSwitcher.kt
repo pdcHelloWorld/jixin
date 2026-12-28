@@ -238,7 +238,6 @@ fun ProvinceSwitcherPopover(
 
             ProvinceOptionCard(
                 title = stringResource(R.string.province_guangdong),
-                subtitle = stringResource(R.string.province_guangdong_desc),
                 icon = Icons.Rounded.LocationOn,
                 count = provinceCounts[ProvinceScope.GUANGDONG],
                 selected = selectedScope == ProvinceScope.GUANGDONG,
@@ -256,7 +255,6 @@ fun ProvinceSwitcherPopover(
 
             ProvinceOptionCard(
                 title = stringResource(R.string.province_non_guangdong),
-                subtitle = stringResource(R.string.province_non_guangdong_desc),
                 icon = AppIcons.Public,
                 count = provinceCounts[ProvinceScope.NON_GUANGDONG],
                 selected = selectedScope == ProvinceScope.NON_GUANGDONG,
@@ -276,7 +274,6 @@ fun ProvinceSwitcherPopover(
 @Composable
 private fun ProvinceOptionCard(
     title: String,
-    subtitle: String,
     icon: ImageVector,
     count: Int?,
     selected: Boolean,
@@ -332,25 +329,16 @@ private fun ProvinceOptionCard(
 
             Spacer(modifier = Modifier.width(10.dp))
 
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontWeight = FontWeight.Bold
-                    ),
-                    color = if (selected) accentColor else MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(1.dp))
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontWeight = FontWeight.Bold
+                ),
+                color = if (selected) accentColor else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
 
             Spacer(modifier = Modifier.width(8.dp))
 

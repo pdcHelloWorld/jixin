@@ -157,21 +157,15 @@ fun SettingsScreen(
                             tint = Color.White
                         )
                     }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.title_app_settings),
-                            style = MaterialTheme.typography.titleLarge.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 19.sp
-                            ),
-                            color = Color.White
-                        )
-                        Text(
-                            text = "数据分析 · 版本更新 · 查询参数 · 账号管理",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.78f)
-                        )
-                    }
+                    Text(
+                        text = stringResource(R.string.title_app_settings),
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 19.sp
+                        ),
+                        color = Color.White,
+                        modifier = Modifier.weight(1f)
+                    )
                     SettingsAuthStatusChip(authStatus = authStatus, onDarkHeader = true)
                 }
             }
@@ -226,14 +220,6 @@ fun SettingsScreen(
                     title = stringResource(R.string.settings_section_tracking_tail),
                     trailingBadge = "当前 $trackingPhoneTail"
                 ) {
-                    Text(
-                        text = stringResource(R.string.settings_tracking_tail_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -298,7 +284,7 @@ fun SettingsScreen(
                             )
                             Spacer(modifier = Modifier.width(5.dp))
                             Text(
-                                text = "已保存尾号 $trackingPhoneTail，单条与批量查物流均立即生效",
+                                text = "已保存 $trackingPhoneTail",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = extColors.shippedText
                             )
@@ -312,7 +298,7 @@ fun SettingsScreen(
                     title = stringResource(R.string.label_account_title)
                 ) {
                     Text(
-                        text = "已接入后台：yzwadmin.youjixin.asia",
+                        text = "yzwadmin.youjixin.asia",
                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoCodeFontFamily),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -432,32 +418,27 @@ private fun AnalyticsEntryCard(onClick: () -> Unit) {
                 )
             }
             Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = stringResource(R.string.title_data_analytics),
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = Color.White
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = Color.White.copy(alpha = 0.18f)
-                    ) {
-                        Text(
-                            text = "全状态统计",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = Color.White,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(3.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
                 Text(
-                    text = stringResource(R.string.subtitle_data_analytics_entry),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.82f)
+                    text = stringResource(R.string.title_data_analytics),
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = Color.White
                 )
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color.White.copy(alpha = 0.18f)
+                ) {
+                    Text(
+                        text = "全状态统计",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
             }
             Spacer(modifier = Modifier.width(6.dp))
             Icon(

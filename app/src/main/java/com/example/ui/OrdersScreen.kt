@@ -1007,18 +1007,15 @@ private fun EmptyStateCard(
                 color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center
             )
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = when {
-                    hasSearch && isSearchingLogistics -> "正在核对订单详情中的物流单号，请稍候…"
-                    hasSearch -> stringResource(R.string.empty_search_hint)
-                    isTimeFiltered -> stringResource(R.string.empty_time_filtered_hint)
-                    else -> stringResource(R.string.empty_default_hint)
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
-            )
+            if (hasSearch && isSearchingLogistics) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "正在核对物流单号…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+            }
             Spacer(modifier = Modifier.height(18.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (hasSearch) {

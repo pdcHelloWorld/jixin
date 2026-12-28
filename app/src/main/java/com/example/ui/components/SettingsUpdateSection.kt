@@ -207,7 +207,7 @@ fun VersionAndUpdateSectionContent(
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = "更新源：GitHub · ${AppUpdateManager.GITHUB_REPO_SLUG}",
+                text = "GitHub · ${AppUpdateManager.GITHUB_REPO_SLUG}",
                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoCodeFontFamily),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -242,18 +242,12 @@ fun VersionAndUpdateSectionContent(
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 4.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "优先国内加速线路下载",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = "加速失败时自动回退 GitHub 直连",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = extColors.mutedText
-                )
-            }
+            Text(
+                text = "优先国内加速线路下载",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f)
+            )
             Switch(
                 checked = preferUpdateMirror,
                 onCheckedChange = onTogglePreferMirror,

@@ -237,7 +237,7 @@ fun BatchTrackingScreen(
                                 }
                             }
                             Text(
-                                text = "中国邮政静默批量核验 · 自动尾号 $trackingPhoneTail",
+                                text = "尾号 $trackingPhoneTail",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color.White.copy(alpha = 0.78f),
                                 maxLines = 1
@@ -567,15 +567,7 @@ private fun InitialTimeRangePickerView(
                     color = MaterialTheme.colorScheme.onSurface,
                     textAlign = TextAlign.Center
                 )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "将自动筛选「$provinceLabel」在所选时段内已发货且带有物流号的订单，随后可一键全自动静默查询中国邮政实时轨迹。",
-                    style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = 6.dp)
-                )
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(18.dp))
 
                 // 2-row x 3-col clean quick preset grid
                 quickPresets.chunked(3).forEachIndexed { rowIndex, rowPresets ->
@@ -682,13 +674,6 @@ private fun BatchPreparingStateView(
             color = MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.Center
         )
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = "正在同步订单与缺失物流单号，请稍候…",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center
-        )
     }
 }
 
@@ -769,17 +754,15 @@ private fun BatchNoOrdersFoundCard(
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                 color = MaterialTheme.colorScheme.onSurface
             )
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = if (totalShippedInRange > 0) {
-                    "该时段内「$provinceLabel」共有 $totalShippedInRange 单已发货订单，但均未检测到有效物流单号。"
-                } else {
-                    "该时段内未找到「$provinceLabel」已发货订单，可切换上方时间预设或自定义更宽时间范围。"
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
-            )
+            if (totalShippedInRange > 0) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "「$provinceLabel」共 $totalShippedInRange 单，均无物流单号",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+            }
             Spacer(modifier = Modifier.height(16.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(
@@ -809,26 +792,10 @@ private fun BatchEmptyTabCard(
     modifier: Modifier = Modifier
 ) {
     val extColors = LocalYouxinColors.current
-    val (icon, title, subtitle) = when (tab) {
-        BatchTrackingTab.HAS_TRACE -> Triple(
-            AppIcons.CheckCircleOutline,
-            "暂无已有轨迹订单",
-            if (isBatchRunning) "正在静默查询中，查到物流轨迹后将自动归类至此…"
-            else if (completedCount == 0) "点击上方「一键批量查询」开始自动查询"
-            else "当前筛选范围内暂未查到已有轨迹的订单"
-        )
-
-        BatchTrackingTab.NO_TRACE -> Triple(
-            AppIcons.Inbox,
-            "暂无未查到轨迹的订单",
-            "所有订单均已查询到轨迹或归入异常分类"
-        )
-
-        BatchTrackingTab.ABNORMAL -> Triple(
-            AppIcons.ErrorOutline,
-            "当前无异常订单",
-            "未检测到查询失败或退回/拒收/滞留等异常物流件"
-        )
+    val (icon, title) = when (tab) {
+        BatchTrackingTab.HAS_TRACE -> AppIcons.CheckCircleOutline to "暂无已有轨迹订单"
+        BatchTrackingTab.NO_TRACE -> AppIcons.Inbox to "暂无未查到轨迹的订单"
+        BatchTrackingTab.ABNORMAL -> AppIcons.ErrorOutline to "当前无异常订单"
     }
 
     Surface(
@@ -855,13 +822,6 @@ private fun BatchEmptyTabCard(
                 text = title,
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.onSurface
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
             )
         }
     }

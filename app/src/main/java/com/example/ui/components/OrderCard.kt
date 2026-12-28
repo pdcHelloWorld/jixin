@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,13 +30,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -240,111 +244,160 @@ fun OrderCard(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Row 3: Order Time + Conditional "查看物流号" button for shipped orders
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
+            // Row 3: Smart width-aware Order Time (1 line if space fits, clean 2 lines otherwise) + Action pills
+            val rawTimeText = order.createTimeText.trim().ifBlank { "—" }
+            val splitTime = remember(rawTimeText) { splitOrderDateTime(rawTimeText) }
+            val detailLabel = stringResource(R.string.action_order_detail)
+            val logisticsLabel = stringResource(R.string.action_view_logistics)
+            val timeTextStyle = MaterialTheme.typography.bodySmall.copy(
+                fontFamily = MonoCodeFontFamily,
+                fontSize = 12.sp,
+                fontFeatureSettings = "tnum"
+            )
+            val actionLabelStyle = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = FontWeight.SemiBold
+            )
+            val density = LocalDensity.current
+            val textMeasurer = rememberTextMeasurer()
+
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val maxRowWidthPx = constraints.maxWidth
+                val useTwoLineTime = remember(
+                    maxRowWidthPx,
+                    rawTimeText,
+                    splitTime,
+                    order.isShipped,
+                    detailLabel,
+                    logisticsLabel,
+                    density.density,
+                    density.fontScale,
+                    timeTextStyle,
+                    actionLabelStyle
                 ) {
-                    Icon(
-                        imageVector = AppIcons.Schedule,
-                        contentDescription = stringResource(R.string.label_order_time),
-                        tint = extColors.mutedText,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = order.createTimeText.ifBlank { "—" },
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = MonoCodeFontFamily,
-                            fontSize = 12.sp
-                        ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (splitTime == null) {
+                        false
+                    } else {
+                        val timeWidthPx = textMeasurer.measure(
+                            text = rawTimeText,
+                            style = timeTextStyle,
+                            maxLines = 1,
+                            softWrap = false
+                        ).size.width
+                        val detailWidthPx = textMeasurer.measure(
+                            text = detailLabel,
+                            style = actionLabelStyle,
+                            maxLines = 1,
+                            softWrap = false
+                        ).size.width
+                        val logisticsWidthPx = if (order.isShipped) {
+                            textMeasurer.measure(
+                                text = logisticsLabel,
+                                style = actionLabelStyle,
+                                maxLines = 1,
+                                softWrap = false
+                            ).size.width
+                        } else {
+                            0
+                        }
+                        val fixedChromePx = with(density) {
+                            // Clock (14) + gap (5) + middle breathing gap (10)
+                            // + Detail pill chrome (11+14+4+11+2 = 42)
+                            // + optional Shipped gap (6) + Logistics pill chrome (42)
+                            val clockAndGap = 29.dp.roundToPx()
+                            val detailChrome = 42.dp.roundToPx()
+                            val logisticsChrome = if (order.isShipped) 48.dp.roundToPx() else 0
+                            // Small extra margin prevents edge clipping across OEM font metrics
+                            val safetyMargin = 6.dp.roundToPx()
+                            clockAndGap + detailChrome + logisticsChrome + safetyMargin
+                        }
+                        val totalRequiredPx = timeWidthPx + detailWidthPx + logisticsWidthPx + fixedChromePx
+                        totalRequiredPx > maxRowWidthPx
+                    }
                 }
 
-                Spacer(modifier = Modifier.width(6.dp))
-
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    // Always available "详情" pill button for every order
-                    Box(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable { onViewDetailClick(order) }
-                            .testTag("view_detail_${order.id}"),
-                        contentAlignment = Alignment.Center
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (order.isShipped) {
-                                extColors.routeSurface
-                            } else {
-                                MaterialTheme.colorScheme.primaryContainer
-                            },
-                            border = BorderStroke(
-                                1.dp,
-                                if (order.isShipped) {
-                                    extColors.cardBorder
-                                } else {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
-                                }
-                            )
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
-                            ) {
-                                Icon(
-                                    imageVector = AppIcons.Description,
-                                    contentDescription = null,
-                                    tint = if (order.isShipped) {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    } else {
-                                        MaterialTheme.colorScheme.primary
-                                    },
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
+                        Icon(
+                            imageVector = AppIcons.Schedule,
+                            contentDescription = stringResource(R.string.label_order_time),
+                            tint = extColors.mutedText,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        if (useTwoLineTime && splitTime != null) {
+                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                 Text(
-                                    text = stringResource(R.string.action_order_detail),
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = FontWeight.SemiBold
+                                    text = splitTime.first,
+                                    style = timeTextStyle.copy(
+                                        fontSize = 11.5.sp,
+                                        lineHeight = 14.sp,
+                                        fontWeight = FontWeight.Medium
                                     ),
-                                    color = if (order.isShipped) {
-                                        MaterialTheme.colorScheme.onSurface
-                                    } else {
-                                        MaterialTheme.colorScheme.primary
-                                    }
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = splitTime.second,
+                                    style = timeTextStyle.copy(
+                                        fontSize = 11.5.sp,
+                                        lineHeight = 14.sp
+                                    ),
+                                    color = extColors.mutedText,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
+                        } else {
+                            Text(
+                                text = rawTimeText,
+                                style = timeTextStyle,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
 
-                    if (order.isShipped) {
+                    Spacer(modifier = Modifier.width(8.dp))
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        // Always available "详情" pill button for every order
                         Box(
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
                                 .clip(RoundedCornerShape(999.dp))
-                                .clickable { onViewLogisticsClick(order) }
-                                .testTag("view_logistics_${order.id}"),
+                                .clickable { onViewDetailClick(order) }
+                                .testTag("view_detail_${order.id}"),
                             contentAlignment = Alignment.Center
                         ) {
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer,
+                                color = if (order.isShipped) {
+                                    extColors.routeSurface
+                                } else {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                },
                                 border = BorderStroke(
                                     1.dp,
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                                    if (order.isShipped) {
+                                        extColors.cardBorder
+                                    } else {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                                    }
                                 )
                             ) {
                                 Row(
@@ -352,19 +405,67 @@ fun OrderCard(
                                     modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
                                 ) {
                                     Icon(
-                                        imageVector = AppIcons.LocalShipping,
+                                        imageVector = AppIcons.Description,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
+                                        tint = if (order.isShipped) {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        } else {
+                                            MaterialTheme.colorScheme.primary
+                                        },
                                         modifier = Modifier.size(14.dp)
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
-                                        text = stringResource(R.string.action_view_logistics),
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            fontWeight = FontWeight.SemiBold
-                                        ),
-                                        color = MaterialTheme.colorScheme.primary
+                                        text = detailLabel,
+                                        style = actionLabelStyle,
+                                        color = if (order.isShipped) {
+                                            MaterialTheme.colorScheme.onSurface
+                                        } else {
+                                            MaterialTheme.colorScheme.primary
+                                        },
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
+                                }
+                            }
+                        }
+
+                        if (order.isShipped) {
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable { onViewLogisticsClick(order) }
+                                    .testTag("view_logistics_${order.id}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                                    )
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = AppIcons.LocalShipping,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = logisticsLabel,
+                                            style = actionLabelStyle,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -373,6 +474,21 @@ fun OrderCard(
             }
         }
     }
+}
+
+/**
+ * Splits a standard order timestamp ("yyyy-MM-dd HH:mm:ss" or ISO "yyyy-MM-ddTHH:mm:ss")
+ * into its date and clock components for balanced two-line display on narrow screens.
+ */
+internal fun splitOrderDateTime(raw: String): Pair<String, String>? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    val sepIndex = trimmed.indexOfFirst { it == ' ' || it == 'T' }
+    if (sepIndex <= 0 || sepIndex >= trimmed.lastIndex) return null
+    val datePart = trimmed.substring(0, sepIndex).trim()
+    val timePart = trimmed.substring(sepIndex + 1).trim()
+    if (datePart.isEmpty() || timePart.isEmpty()) return null
+    return datePart to timePart
 }
 
 @Composable

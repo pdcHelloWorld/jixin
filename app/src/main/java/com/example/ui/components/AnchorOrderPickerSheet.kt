@@ -377,48 +377,11 @@ fun AnchorOrderPickerSheet(
                                 color = MaterialTheme.colorScheme.onSurface,
                                 textAlign = TextAlign.Center
                             )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "可尝试输入更简短的寄件人/收件人姓名；若按物流号查找，建议输入完整物流单号。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center
-                            )
                         }
                     }
                 }
 
-                else -> {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = extColors.routeSurface,
-                        border = BorderStroke(1.dp, extColors.cardBorder),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = "使用说明",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "1. 输入寄件人姓名、收件人姓名或完整物流单号点击「查询」；",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = "2. 点选目标订单后，将自动排查该单下单时间（包含）之后的所有「$provinceLabel」已发货订单，供一键批量查物流。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
+                else -> Unit
             }
         }
     }
