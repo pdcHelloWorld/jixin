@@ -79,8 +79,14 @@ data class OrdersUiState(
     val orderDetailState: OrderDetailUiState = OrderDetailUiState.Closed,
     val trackingPhoneTail: String = TrackingSettings.DEFAULT_CHINA_POST_PHONE_TAIL,
     val appUpdateState: AppUpdateState = AppUpdateState.Idle,
-    val preferUpdateMirror: Boolean = true
+    val preferUpdateMirror: Boolean = true,
+    val isShippedSelectionMode: Boolean = false,
+    val selectedShippedOrderKeys: Set<String> = emptySet(),
+    val shippedSelectionAnchorKey: String? = null
 ) {
+    val selectedShippedCount: Int
+        get() = selectedShippedOrderKeys.size
+
     val hasAvailableUpdate: Boolean
         get() = appUpdateState is AppUpdateState.Available ||
             appUpdateState is AppUpdateState.Downloading ||
@@ -243,6 +249,7 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
     fun onAppForegrounded() {
         repository.evictStaleConnections()
         val state = _uiState.value
+        if (state.isShippedSelectionMode) return
         if (state.authStatus != AuthStatus.AUTHENTICATED) return
         if (state.isLoading || state.isRefreshing) return
         val lastSync = state.lastSyncMs ?: 0L
@@ -268,7 +275,10 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                 filteredOrders = filtered,
                 totalFilteredAmount = filtered.sumOf { it.price },
                 isSearchingLogistics = false,
-                logisticsSearchStatus = ""
+                logisticsSearchStatus = "",
+                isShippedSelectionMode = false,
+                selectedShippedOrderKeys = emptySet(),
+                shippedSelectionAnchorKey = null
             )
         }
         val state = _uiState.value
@@ -312,6 +322,119 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
     fun querySingleBatchItem(itemId: String) = batchCoordinator.querySingleItem(itemId)
 
     fun pauseBatchQuery() = batchCoordinator.pauseBatchQuery()
+
+    fun enterShippedSelection(order: OrderItem) {
+        if (_uiState.value.selectedTab != OrderTab.RECENT_SHIPPED) return
+        activeFetchGeneration++
+        activeFetchJob?.cancel()
+        prefetchJob?.cancel()
+        val key = orderSelectionKey(order)
+        _uiState.update { state ->
+            state.copy(
+                isLoading = false,
+                isRefreshing = false,
+                scanProgress = ScanProgress(),
+                isShippedSelectionMode = true,
+                selectedShippedOrderKeys = state.selectedShippedOrderKeys + key,
+                shippedSelectionAnchorKey = key
+            )
+        }
+    }
+
+    fun toggleShippedOrderSelection(order: OrderItem) {
+        val key = orderSelectionKey(order)
+        _uiState.update { state ->
+            if (!state.isShippedSelectionMode) return@update state
+            val alreadySelected = key in state.selectedShippedOrderKeys
+            val nextKeys = if (alreadySelected) {
+                state.selectedShippedOrderKeys - key
+            } else {
+                state.selectedShippedOrderKeys + key
+            }
+            val nextAnchor = if (!alreadySelected) {
+                key
+            } else if (state.shippedSelectionAnchorKey == key) {
+                nextKeys.lastOrNull()
+            } else {
+                state.shippedSelectionAnchorKey
+            }
+            state.copy(
+                selectedShippedOrderKeys = nextKeys,
+                shippedSelectionAnchorKey = nextAnchor
+            )
+        }
+    }
+
+    fun selectShippedRangeTo(targetKey: String) {
+        _uiState.update { state ->
+            if (!state.isShippedSelectionMode || state.selectedTab != OrderTab.RECENT_SHIPPED) {
+                return@update state
+            }
+            val orderedKeys = state.filteredOrders.map(::orderSelectionKey)
+            val anchor = state.shippedSelectionAnchorKey ?: state.selectedShippedOrderKeys.lastOrNull()
+            val rangeKeys = computeOrderSelectionRange(orderedKeys, anchor, targetKey)
+            if (rangeKeys.isEmpty()) return@update state
+            state.copy(
+                selectedShippedOrderKeys = state.selectedShippedOrderKeys + rangeKeys,
+                shippedSelectionAnchorKey = targetKey
+            )
+        }
+    }
+
+    fun toggleSelectAllVisibleShipped() {
+        _uiState.update { state ->
+            if (!state.isShippedSelectionMode || state.selectedTab != OrderTab.RECENT_SHIPPED) {
+                return@update state
+            }
+            val visibleKeys = state.filteredOrders.map(::orderSelectionKey).toSet()
+            if (visibleKeys.isEmpty()) return@update state
+            val allSelected = visibleKeys.all { it in state.selectedShippedOrderKeys }
+            val nextKeys = if (allSelected) {
+                emptySet()
+            } else {
+                visibleKeys
+            }
+            val nextAnchor = if (allSelected) {
+                null
+            } else {
+                state.shippedSelectionAnchorKey?.takeIf { it in visibleKeys }
+                    ?: state.filteredOrders.firstOrNull()?.let(::orderSelectionKey)
+            }
+            state.copy(
+                selectedShippedOrderKeys = nextKeys,
+                shippedSelectionAnchorKey = nextAnchor
+            )
+        }
+    }
+
+    fun exitShippedSelection() {
+        _uiState.update { state ->
+            if (!state.isShippedSelectionMode && state.selectedShippedOrderKeys.isEmpty()) {
+                return@update state
+            }
+            state.copy(
+                isShippedSelectionMode = false,
+                selectedShippedOrderKeys = emptySet(),
+                shippedSelectionAnchorKey = null
+            )
+        }
+    }
+
+    fun launchBatchTrackingForSelectedOrders(): Boolean {
+        val state = _uiState.value
+        if (state.selectedShippedOrderKeys.isEmpty()) return false
+        val selectedOrders = state.filteredOrders.filter { order ->
+            orderSelectionKey(order) in state.selectedShippedOrderKeys
+        }
+        if (selectedOrders.isEmpty()) return false
+        val scope = state.selectedProvinceScope
+        exitShippedSelection()
+        batchCoordinator.startBatchFromSelectedOrders(
+            selectedOrders = selectedOrders,
+            provinceScope = scope
+        )
+        return true
+    }
 
     fun ensureAnalyticsLoaded() = analyticsCoordinator.ensureLoaded()
 
@@ -484,7 +607,10 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                 scanProgress = if (willFetch) state.scanProgress else ScanProgress(),
                 isSearchingLogistics = false,
                 logisticsSearchStatus = "",
-                errorMessage = null
+                errorMessage = null,
+                isShippedSelectionMode = if (tab != OrderTab.RECENT_SHIPPED) false else state.isShippedSelectionMode,
+                selectedShippedOrderKeys = if (tab != OrderTab.RECENT_SHIPPED) emptySet() else state.selectedShippedOrderKeys,
+                shippedSelectionAnchorKey = if (tab != OrderTab.RECENT_SHIPPED) null else state.shippedSelectionAnchorKey
             )
         }
         if (willFetch) {
@@ -505,12 +631,25 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                 searchQuery = query,
                 resolvedLogistics = state.resolvedLogisticsByOrderId
             )
+            val pruneSelection = state.isShippedSelectionMode && state.selectedTab == OrderTab.RECENT_SHIPPED
+            val prunedKeys = if (pruneSelection) {
+                val visible = filtered.mapTo(HashSet()) { orderSelectionKey(it) }
+                state.selectedShippedOrderKeys.intersect(visible)
+            } else {
+                state.selectedShippedOrderKeys
+            }
             state.copy(
                 searchQuery = query,
                 filteredOrders = filtered,
                 totalFilteredAmount = filtered.sumOf { it.price },
                 isSearchingLogistics = if (query.isBlank()) false else state.isSearchingLogistics,
-                logisticsSearchStatus = if (query.isBlank()) "" else state.logisticsSearchStatus
+                logisticsSearchStatus = if (query.isBlank()) "" else state.logisticsSearchStatus,
+                selectedShippedOrderKeys = prunedKeys,
+                shippedSelectionAnchorKey = if (pruneSelection) {
+                    state.shippedSelectionAnchorKey?.takeIf { it in prunedKeys } ?: prunedKeys.lastOrNull()
+                } else {
+                    state.shippedSelectionAnchorKey
+                }
             )
         }
         val state = _uiState.value
@@ -602,6 +741,7 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshCurrentTab() {
+        if (_uiState.value.isShippedSelectionMode) return
         repository.evictStaleConnections()
         val currentTab = _uiState.value.selectedTab
         if (_uiState.value.authStatus == AuthStatus.NEEDS_MANUAL_LOGIN) {
@@ -703,7 +843,10 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                     errorMessage = null,
                     inlineTrackingState = InlineTrackingState.Idle,
                     activeSilentEngineRequest = null,
-                    orderDetailState = OrderDetailUiState.Closed
+                    orderDetailState = OrderDetailUiState.Closed,
+                    isShippedSelectionMode = false,
+                    selectedShippedOrderKeys = emptySet(),
+                    shippedSelectionAnchorKey = null
                 )
             }
             startAutoLogin()
@@ -1144,8 +1287,9 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update { state ->
                         if (state.orderDetailState is OrderDetailUiState.Closed) return@update state
                         val logisticsSnapshot = repository.getCachedLogisticsSnapshot()
-                        state.copy(
-                            resolvedLogisticsByOrderId = state.resolvedLogisticsByOrderId + logisticsSnapshot,
+                        val backfilled = backfillOrderTypeFromDetail(state, detail)
+                        backfilled.copy(
+                            resolvedLogisticsByOrderId = backfilled.resolvedLogisticsByOrderId + logisticsSnapshot,
                             orderDetailState = OrderDetailUiState.Success(
                                 previewOrder = order,
                                 detail = detail,
@@ -1166,8 +1310,9 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                                     _uiState.update { state ->
                                         if (state.orderDetailState is OrderDetailUiState.Closed) return@update state
                                         val logisticsSnapshot = repository.getCachedLogisticsSnapshot()
-                                        state.copy(
-                                            resolvedLogisticsByOrderId = state.resolvedLogisticsByOrderId + logisticsSnapshot,
+                                        val backfilled = backfillOrderTypeFromDetail(state, detail)
+                                        backfilled.copy(
+                                            resolvedLogisticsByOrderId = backfilled.resolvedLogisticsByOrderId + logisticsSnapshot,
                                             orderDetailState = OrderDetailUiState.Success(
                                                 previewOrder = order,
                                                 detail = detail,
@@ -1409,7 +1554,10 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                         scrollToTopEpochByTab = updatedScrollEpochs,
                         filteredOrders = filtered,
                         totalFilteredAmount = filtered.sumOf { it.price },
-                        errorMessage = null
+                        errorMessage = null,
+                        isShippedSelectionMode = if (tab == OrderTab.RECENT_SHIPPED) false else state.isShippedSelectionMode,
+                        selectedShippedOrderKeys = if (tab == OrderTab.RECENT_SHIPPED) emptySet() else state.selectedShippedOrderKeys,
+                        shippedSelectionAnchorKey = if (tab == OrderTab.RECENT_SHIPPED) null else state.shippedSelectionAnchorKey
                     )
                 }
                 val current = _uiState.value
@@ -1460,12 +1608,16 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
         ) {
             return
         }
+        if (_uiState.value.isShippedSelectionMode) {
+            return
+        }
         if (batchUiState.value.isPreparingOrders || batchUiState.value.isBatchRunning) {
             return
         }
         prefetchJob?.cancel()
         prefetchJob = viewModelScope.launch {
             delay(600L)
+            if (_uiState.value.isShippedSelectionMode) return@launch
             if (_uiState.value.authStatus != AuthStatus.AUTHENTICATED) return@launch
             if (batchUiState.value.isPreparingOrders || batchUiState.value.isBatchRunning) return@launch
             try {
@@ -1532,16 +1684,72 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                 searchQuery = state.searchQuery,
                 resolvedLogistics = state.resolvedLogisticsByOrderId
             )
+            val pruneSelection = state.isShippedSelectionMode &&
+                tab == OrderTab.RECENT_SHIPPED &&
+                state.selectedTab == tab
+            val prunedKeys = if (pruneSelection) {
+                val visible = filtered.mapTo(HashSet()) { orderSelectionKey(it) }
+                state.selectedShippedOrderKeys.intersect(visible)
+            } else {
+                state.selectedShippedOrderKeys
+            }
             state.copy(
                 timeFiltersByTab = updatedFilters,
                 filteredOrders = if (state.selectedTab == tab) filtered else state.filteredOrders,
-                totalFilteredAmount = if (state.selectedTab == tab) filtered.sumOf { it.price } else state.totalFilteredAmount
+                totalFilteredAmount = if (state.selectedTab == tab) filtered.sumOf { it.price } else state.totalFilteredAmount,
+                selectedShippedOrderKeys = prunedKeys,
+                shippedSelectionAnchorKey = if (pruneSelection) {
+                    state.shippedSelectionAnchorKey?.takeIf { it in prunedKeys } ?: prunedKeys.lastOrNull()
+                } else {
+                    state.shippedSelectionAnchorKey
+                }
             )
         }
         val state = _uiState.value
         if (state.searchQuery.isNotBlank()) {
             maybeEnrichLogisticsForSearch(state.searchQuery, tab, state.selectedProvinceScope)
         }
+    }
+
+    private fun backfillOrderTypeFromDetail(
+        state: OrdersUiState,
+        detail: com.example.model.OrderDetail
+    ): OrdersUiState {
+        val targetId = detail.id.trim()
+        if (targetId.isBlank()) return state
+        val resolvedType = detail.orderType.trim()
+        val resolvedLabel = OrderJsonParser.resolveOrderTypeBadgeLabel(resolvedType, detail.orderName)
+        if (resolvedType.isBlank() && resolvedLabel.isBlank()) return state
+
+        var changed = false
+        val updatedRaw = state.rawOrdersByTab.mapValues { (_, list) ->
+            list.map { item ->
+                if (item.id == targetId && (item.orderType.isBlank() || item.orderTypeLabel.isBlank())) {
+                    changed = true
+                    item.copy(
+                        orderType = item.orderType.ifBlank { resolvedType },
+                        orderTypeLabel = item.orderTypeLabel.ifBlank { resolvedLabel }
+                    )
+                } else {
+                    item
+                }
+            }
+        }
+        if (!changed) return state
+        val updatedFiltered = state.filteredOrders.map { item ->
+            if (item.id == targetId && (item.orderType.isBlank() || item.orderTypeLabel.isBlank())) {
+                item.copy(
+                    orderType = item.orderType.ifBlank { resolvedType },
+                    orderTypeLabel = item.orderTypeLabel.ifBlank { resolvedLabel }
+                )
+            } else {
+                item
+            }
+        }
+        return state.copy(
+            rawOrdersByTab = updatedRaw,
+            filteredOrders = updatedFiltered
+        )
     }
 
     private fun applyFilters(

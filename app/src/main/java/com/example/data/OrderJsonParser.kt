@@ -65,6 +65,31 @@ object OrderJsonParser {
         }
     }
 
+    private val KNOWN_ORDER_TYPES = setOf("write", "pen", "hand", "upload", "shop", "card")
+
+    /**
+     * Resolves a concise badge label for order cards (e.g. "在线填写", "钢笔代写")
+     * from backend `order_type` / `order_name` fields, stripping redundant "寄信-" prefixes.
+     */
+    fun resolveOrderTypeBadgeLabel(orderType: String, orderName: String): String {
+        val normalizedType = orderType.trim().lowercase(Locale.ROOT)
+        val cleanedName = orderName.trim()
+            .removePrefix("寄信-")
+            .removePrefix("寄信—")
+            .removePrefix("寄信·")
+            .removePrefix("寄信 ")
+            .trim()
+        return when (normalizedType) {
+            "write" -> cleanedName.ifBlank { "在线填写" }
+            "pen" -> cleanedName.ifBlank { "钢笔代写" }
+            "hand" -> cleanedName.ifBlank { "手写拍照" }
+            "upload" -> cleanedName.ifBlank { "文件上传" }
+            "shop" -> cleanedName.ifBlank { "商城订单" }
+            "card" -> cleanedName.ifBlank { "寄明信片" }
+            else -> cleanedName
+        }
+    }
+
     fun parseDateTimeMs(value: String?): Long? = BeijingTime.parseDateTimeMs(value)
 
     fun isAuthFailure(code: Int, msg: String, httpCode: Int = 200): Boolean {
@@ -217,6 +242,26 @@ object OrderJsonParser {
             )
 
         val parsedLogistics = extractLogisticsFromObject(row)
+        val rawOrderTypeCandidate = firstNonBlank(
+            stringFlexible(row.opt("order_type")),
+            stringFlexible(row.opt("orderType"))
+        ).trim().lowercase(Locale.ROOT)
+        val fallbackKnownType = stringFlexible(row.opt("type"))
+            .trim()
+            .lowercase(Locale.ROOT)
+            .takeIf { it in KNOWN_ORDER_TYPES }
+            .orEmpty()
+        val orderType = rawOrderTypeCandidate.ifBlank { fallbackKnownType }
+        val rawOrderName = firstNonBlank(
+            stringFlexible(row.opt("order_name")),
+            stringFlexible(row.opt("orderName")),
+            stringFlexible(row.opt("order_type_name")),
+            stringFlexible(row.opt("order_type_text")),
+            stringFlexible(row.opt("order_type_desc")),
+            stringFlexible(row.opt("orderTypeName")),
+            stringFlexible(row.opt("type_name"))
+        )
+        val orderTypeLabel = resolveOrderTypeBadgeLabel(orderType, rawOrderName)
 
         return OrderItem(
             id = id,
@@ -232,7 +277,9 @@ object OrderJsonParser {
             isShipped = isShipped,
             isPending = isPending,
             listLogisticsNumbers = parsedLogistics.numbers,
-            listLogisticsRawNote = parsedLogistics.rawNote
+            listLogisticsRawNote = parsedLogistics.rawNote,
+            orderType = orderType,
+            orderTypeLabel = orderTypeLabel
         )
     }
 

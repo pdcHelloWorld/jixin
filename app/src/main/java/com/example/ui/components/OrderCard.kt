@@ -1,13 +1,23 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -23,6 +33,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -35,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -44,18 +56,24 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.OrderJsonParser
 import com.example.model.OrderItem
 import com.example.ui.theme.AppIcons
 import com.example.ui.theme.LocalYouxinColors
 import com.example.ui.theme.MonoCodeFontFamily
 import java.util.Locale
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun OrderCard(
     order: OrderItem,
     onViewDetailClick: (OrderItem) -> Unit,
     onViewLogisticsClick: (OrderItem) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    selectionMode: Boolean = false,
+    isSelected: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
+    onToggleSelect: (() -> Unit)? = null
 ) {
     val extColors = LocalYouxinColors.current
 
@@ -66,29 +84,127 @@ fun OrderCard(
     }
 
     val priceIntegerPart = String.format(Locale.CHINA, "%.2f", order.price)
+    val cardBorderColor by animateColorAsState(
+        targetValue = if (selectionMode && isSelected) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.62f)
+        } else {
+            extColors.cardBorder
+        },
+        animationSpec = tween(160),
+        label = "order_card_border"
+    )
+    val cardContainerColor by animateColorAsState(
+        targetValue = if (selectionMode && isSelected) {
+            lerpColor(
+                MaterialTheme.colorScheme.surface,
+                MaterialTheme.colorScheme.primaryContainer,
+                0.28f
+            )
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        animationSpec = tween(160),
+        label = "order_card_container"
+    )
 
-    // Exact concentric geometry: R_outer (22dp) - inset (12dp) = R_inner (10dp)
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, extColors.cardBorder),
-        shadowElevation = 1.dp,
+    val cardInteractionModifier = when {
+        selectionMode -> Modifier
+            .clip(RoundedCornerShape(22.dp))
+            .combinedClickable(
+                onClick = { onToggleSelect?.invoke() },
+                onLongClick = { onToggleSelect?.invoke() }
+            )
+        onLongClick != null -> Modifier
+            .clip(RoundedCornerShape(22.dp))
+            .combinedClickable(
+                onClick = {},
+                onLongClick = onLongClick
+            )
+        else -> Modifier
+    }
+
+    Row(
         modifier = modifier
             .fillMaxWidth()
-            .testTag("order_card_${order.id}")
+            .testTag("order_card_${order.id}"),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp)
+        AnimatedVisibility(
+            visible = selectionMode,
+            enter = expandHorizontally(
+                animationSpec = tween(180),
+                expandFrom = Alignment.Start
+            ) + fadeIn(animationSpec = tween(150)),
+            exit = shrinkHorizontally(
+                animationSpec = tween(160),
+                shrinkTowards = Alignment.Start
+            ) + fadeOut(animationSpec = tween(120))
         ) {
-            // Row 1: Status badge + Province chip | Price
+            val checkboxInteraction = remember { MutableInteractionSource() }
+            Box(
+                modifier = Modifier
+                    .padding(end = 10.dp)
+                    .size(24.dp)
+                    .clickable(
+                        interactionSource = checkboxInteraction,
+                        indication = null,
+                        onClick = { onToggleSelect?.invoke() }
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                val circleFill by animateColorAsState(
+                    targetValue = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                    animationSpec = tween(150),
+                    label = "checkbox_fill"
+                )
+                val circleStroke by animateColorAsState(
+                    targetValue = if (isSelected) MaterialTheme.colorScheme.primary else extColors.mutedText.copy(alpha = 0.58f),
+                    animationSpec = tween(150),
+                    label = "checkbox_stroke"
+                )
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(circleFill)
+                        .border(width = 1.6.dp, color = circleStroke, shape = CircleShape)
+                        .testTag("order_checkbox_${order.id}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isSelected) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "已选中",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Exact concentric geometry: R_outer (22dp) - inset (12dp) = R_inner (10dp)
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = cardContainerColor,
+            border = BorderStroke(if (selectionMode && isSelected) 1.3.dp else 1.dp, cardBorderColor),
+            shadowElevation = if (selectionMode && isSelected) 2.dp else 1.dp,
+            modifier = Modifier.weight(1f)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(cardInteractionModifier)
+                    .padding(12.dp)
+            ) {
+            // Row 1: Status badge + Province chip + Order type chip | Price
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -112,7 +228,9 @@ fun OrderCard(
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     fontWeight = FontWeight.SemiBold
                                 ),
-                                color = statusText
+                                color = statusText,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -126,10 +244,45 @@ fun OrderCard(
                             text = order.province.ifBlank { stringResource(R.string.province_unknown) },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
+
+                    val orderTypeBadge = remember(order.orderTypeLabel, order.orderType) {
+                        order.orderTypeLabel.ifBlank {
+                            OrderJsonParser.resolveOrderTypeBadgeLabel(order.orderType, "")
+                        }
+                    }
+                    if (orderTypeBadge.isNotBlank()) {
+                        val isPenOrder = order.orderType.equals("pen", ignoreCase = true) ||
+                            orderTypeBadge.contains("钢笔")
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (isPenOrder) extColors.preparingBg else extColors.routeSurface,
+                            border = BorderStroke(
+                                0.5.dp,
+                                if (isPenOrder) extColors.preparingDot.copy(alpha = 0.4f) else extColors.cardBorder
+                            ),
+                            modifier = Modifier.testTag("order_type_badge_${order.id}")
+                        ) {
+                            Text(
+                                text = orderTypeBadge,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (isPenOrder) FontWeight.SemiBold else FontWeight.Normal
+                                ),
+                                color = if (isPenOrder) extColors.preparingText else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
                 }
+
+                Spacer(modifier = Modifier.width(6.dp))
 
                 // Price with tabular figures
                 Row(verticalAlignment = Alignment.Bottom) {
@@ -380,7 +533,13 @@ fun OrderCard(
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
                                 .clip(RoundedCornerShape(999.dp))
-                                .clickable { onViewDetailClick(order) }
+                                .clickable {
+                                    if (selectionMode) {
+                                        onToggleSelect?.invoke()
+                                    } else {
+                                        onViewDetailClick(order)
+                                    }
+                                }
                                 .testTag("view_detail_${order.id}"),
                             contentAlignment = Alignment.Center
                         ) {
@@ -435,7 +594,13 @@ fun OrderCard(
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
                                     .clip(RoundedCornerShape(999.dp))
-                                    .clickable { onViewLogisticsClick(order) }
+                                    .clickable {
+                                        if (selectionMode) {
+                                            onToggleSelect?.invoke()
+                                        } else {
+                                            onViewLogisticsClick(order)
+                                        }
+                                    }
                                     .testTag("view_logistics_${order.id}"),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -473,6 +638,7 @@ fun OrderCard(
                 }
             }
         }
+    }
     }
 }
 

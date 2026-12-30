@@ -21,8 +21,12 @@ import com.example.ui.components.splitOrderDateTime
 import com.example.util.BeijingTime
 import com.example.viewmodel.BatchTrackingCoordinator
 import com.example.viewmodel.DataAnalyticsCoordinator
+import com.example.viewmodel.RangePillDirection
 import com.example.viewmodel.TimeFilterUtils
 import com.example.viewmodel.TrackingTraceCache
+import com.example.viewmodel.VisibleOrderCheckboxBound
+import com.example.viewmodel.computeOrderSelectionRange
+import com.example.viewmodel.resolveRangeSelectPillForBounds
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -367,5 +371,120 @@ class OrderParserAndFilterTest {
         assertNull(splitOrderDateTime("2026-12-28"))
         assertNull(splitOrderDateTime("—"))
         assertNull(splitOrderDateTime(""))
+    }
+
+    @Test
+    fun orderSelectionRange_handlesBothDirectionsAndMissingKeys() {
+        val keys = listOf("o0", "o1", "o2", "o3", "o4", "o5")
+        assertEquals(setOf("o1", "o2", "o3", "o4"), computeOrderSelectionRange(keys, "o1", "o4"))
+        assertEquals(setOf("o1", "o2", "o3", "o4"), computeOrderSelectionRange(keys, "o4", "o1"))
+        assertEquals(setOf("o2"), computeOrderSelectionRange(keys, "o2", "o2"))
+        assertEquals(emptySet<String>(), computeOrderSelectionRange(keys, "missing", "o2"))
+        assertEquals(emptySet<String>(), computeOrderSelectionRange(keys, "o2", "missing"))
+        assertEquals(emptySet<String>(), computeOrderSelectionRange(emptyList(), "o0", "o1"))
+    }
+
+    @Test
+    fun resolveRangeSelectPillForBounds_excludesOccludedCheckboxesAndMatchesScreenshotScenario() {
+        val keys = (0..10).map { "o$it" }
+        // Viewport: 0..1000, down pill bottom: 120, up pill top: 760, bottom bar top: 840
+        // Simulate screenshot:
+        // o4 (anchor, selected): checkbox 320..364
+        // o5 (fully above up pill): checkbox 560..604 -> ELIGIBLE
+        // o6 (overlapped by up pill at 760): checkbox 730..774 -> EXCLUDED
+        // o7 (behind bottom bar): checkbox 900..944 -> EXCLUDED
+        val screenshotBounds = listOf(
+            VisibleOrderCheckboxBound("o3", 3, 120f, 164f),
+            VisibleOrderCheckboxBound("o4", 4, 320f, 364f),
+            VisibleOrderCheckboxBound("o5", 5, 560f, 604f),
+            VisibleOrderCheckboxBound("o6", 6, 730f, 774f),
+            VisibleOrderCheckboxBound("o7", 7, 900f, 944f)
+        )
+        val upPill = resolveRangeSelectPillForBounds(
+            orderedKeys = keys,
+            selectedKeys = setOf("o3", "o4"),
+            anchorKey = "o4",
+            visibleBounds = screenshotBounds,
+            downPillBottomPx = 120f,
+            upPillTopPx = 760f,
+            bottomBarTopPx = 840f
+        )
+        assertNotNull(upPill)
+        assertEquals(RangePillDirection.UP_TO_HERE, upPill!!.direction)
+        assertEquals("o5", upPill.targetKey)
+
+        // Once o5 is also selected, o6 & o7 remain occluded so pill must hide
+        val hiddenAfterSelectingO5 = resolveRangeSelectPillForBounds(
+            orderedKeys = keys,
+            selectedKeys = setOf("o3", "o4", "o5"),
+            anchorKey = "o5",
+            visibleBounds = screenshotBounds,
+            downPillBottomPx = 120f,
+            upPillTopPx = 760f,
+            bottomBarTopPx = 840f
+        )
+        assertNull(hiddenAfterSelectingO5)
+
+        // Scrolling UP (anchor o10 below viewport):
+        // o1 (overlapped by down pill bottom 120): checkbox 95..139 -> EXCLUDED
+        // o2 (fully below down pill bottom 120): checkbox 260..304 -> ELIGIBLE
+        val scrollingUpBounds = listOf(
+            VisibleOrderCheckboxBound("o1", 1, 95f, 139f),
+            VisibleOrderCheckboxBound("o2", 2, 260f, 304f),
+            VisibleOrderCheckboxBound("o3", 3, 460f, 504f)
+        )
+        val downPill = resolveRangeSelectPillForBounds(
+            orderedKeys = keys,
+            selectedKeys = setOf("o10"),
+            anchorKey = "o10",
+            visibleBounds = scrollingUpBounds,
+            downPillBottomPx = 120f,
+            upPillTopPx = 760f,
+            bottomBarTopPx = 840f
+        )
+        assertNotNull(downPill)
+        assertEquals(RangePillDirection.DOWN_TO_HERE, downPill!!.direction)
+        assertEquals("o2", downPill.targetKey)
+    }
+
+    @Test
+    fun batchTrackingRefreshRangeForReload_preservesSelectedOrdersPreset() {
+        val t1 = BeijingTime.parseDateTimeMs("2026-12-18 10:00:00")!!
+        val t2 = BeijingTime.parseDateTimeMs("2026-12-18 16:30:00")!!
+        val selectedRange = BatchTimeRange(
+            preset = BatchTimePreset.SELECTED_ORDERS,
+            startMs = t1,
+            endMs = t1 + BeijingTime.HOUR_MS,
+            displayLabel = "手动选择 3 单"
+        )
+        assertEquals(selectedRange, BatchTrackingCoordinator.refreshRangeForReload(selectedRange, t2))
+    }
+
+    @Test
+    fun parseOrderTypeBadgeLabel_extractsCompactWriteAndPenLabels() {
+        assertEquals("在线填写", OrderJsonParser.resolveOrderTypeBadgeLabel("write", "寄信-在线填写"))
+        assertEquals("在线填写", OrderJsonParser.resolveOrderTypeBadgeLabel("write", ""))
+        assertEquals("钢笔代写", OrderJsonParser.resolveOrderTypeBadgeLabel("pen", ""))
+        assertEquals("钢笔", OrderJsonParser.resolveOrderTypeBadgeLabel("pen", "寄信-钢笔"))
+        assertEquals("手写拍照", OrderJsonParser.resolveOrderTypeBadgeLabel("hand", ""))
+        assertEquals("", OrderJsonParser.resolveOrderTypeBadgeLabel("", ""))
+
+        val sampleJson = """
+            {
+              "code": 1,
+              "data": {
+                "count": 2,
+                "lists": [
+                  {"id": 1, "order_type": "write", "order_name": "寄信-在线填写", "create_time": "2026-12-29 10:00:00", "area_province": "广东省", "price": 10, "status_name": "已发货", "name": "A", "re_name": "B"},
+                  {"id": 2, "order_type": "pen", "create_time": "2026-12-29 11:00:00", "area_province": "广东省", "price": 20, "status_name": "待发货", "name": "C", "re_name": "D"}
+                ]
+              }
+            }
+        """.trimIndent()
+        val orders = OrderJsonParser.parseOrderListResponse(sampleJson).orders
+        assertEquals("write", orders[0].orderType)
+        assertEquals("在线填写", orders[0].orderTypeLabel)
+        assertEquals("pen", orders[1].orderType)
+        assertEquals("钢笔代写", orders[1].orderTypeLabel)
     }
 }

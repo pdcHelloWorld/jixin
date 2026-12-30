@@ -94,7 +94,12 @@ fun BatchTimeRangeSelectorBar(
     modifier: Modifier = Modifier
 ) {
     val extColors = LocalYouxinColors.current
-    val presets = BatchTimePreset.entries
+    val presets = if (selectedRange?.preset == BatchTimePreset.SELECTED_ORDERS) {
+        listOf(BatchTimePreset.SELECTED_ORDERS) +
+            BatchTimePreset.entries.filter { it != BatchTimePreset.SELECTED_ORDERS }
+    } else {
+        BatchTimePreset.entries.filter { it != BatchTimePreset.SELECTED_ORDERS }
+    }
 
     Surface(
         color = MaterialTheme.colorScheme.surface,

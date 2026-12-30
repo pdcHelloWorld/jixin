@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -13,8 +14,12 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -62,9 +67,11 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -81,6 +88,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -103,18 +112,25 @@ import com.example.model.OrderItem
 import com.example.model.OrderTab
 import com.example.model.ProvinceScope
 import com.example.model.TimeFilterState
+import com.example.ui.components.BatchSelectionBottomBar
 import com.example.ui.components.CollapsibleOrdersHeader
 import com.example.ui.components.CustomTimeRangeSheet
 import com.example.ui.components.FloatingLiquidOrderTabBar
+import com.example.ui.components.FloatingScrollJumpButton
 import com.example.ui.components.LogisticsBottomSheet
 import com.example.ui.components.OrderCard
 import com.example.ui.components.OrderCardSkeleton
 import com.example.ui.components.WaybillTrackingDialog
+import com.example.ui.components.WeChatRangeSelectPill
 import com.example.ui.components.liquidGlassBackdrop
 import com.example.ui.components.rememberLiquidGlassBackdrop
 import com.example.ui.theme.AppIcons
 import com.example.ui.theme.LocalYouxinColors
 import com.example.viewmodel.OrderViewModel
+import com.example.viewmodel.RangePillDirection
+import com.example.viewmodel.VisibleOrderCheckboxBound
+import com.example.viewmodel.orderSelectionKey
+import com.example.viewmodel.resolveRangeSelectPillForBounds
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -139,6 +155,11 @@ fun OrdersScreen(
     var showAnalyticsScreen by remember { mutableStateOf(false) }
     var activeManualTrackingQuery by remember { mutableStateOf<String?>(null) }
 
+    BackHandler(enabled = uiState.isShippedSelectionMode && !showBatchTrackingScreen &&
+        uiState.orderDetailState is OrderDetailUiState.Closed && !uiState.showAccountSheet) {
+        viewModel.exitShippedSelection()
+    }
+
     // Silently refresh active tab when returning to foreground after >= 3 minutes
     DisposableEffect(lifecycleOwner) {
         var seenFirstResume = false
@@ -161,6 +182,11 @@ fun OrdersScreen(
     // Continuous 0f (expanded) .. 1f (collapsed) header progress driven 1:1 by finger scroll
     var collapseFraction by remember { mutableFloatStateOf(0f) }
     var snapJob by remember { mutableStateOf<Job?>(null) }
+    var snapToken by remember { mutableIntStateOf(0) }
+    var isProgrammaticTopExpandActive by remember { mutableStateOf(false) }
+    var isProgrammaticJumpActive by remember { mutableStateOf(false) }
+    var jumpToken by remember { mutableIntStateOf(0) }
+    var activeScrollJumpJob by remember { mutableStateOf<Job?>(null) }
     val maxCollapsePx = with(density) { 196.dp.toPx() }
     val contentTransition = remember { Animatable(1f) }
     var lastAnimatedProvince by remember { mutableStateOf(uiState.selectedProvinceScope) }
@@ -172,32 +198,51 @@ fun OrdersScreen(
         pageCount = { orderTabs.size }
     )
     val latestSelectedTab by rememberUpdatedState(uiState.selectedTab)
+    val latestIsShippedSelectionMode by rememberUpdatedState(uiState.isShippedSelectionMode)
 
     val pendingListState = rememberLazyListState()
     val shippedListState = rememberLazyListState()
     val pendingGridState = rememberLazyGridState()
     val shippedGridState = rememberLazyGridState()
+    var listViewportTopPx by remember { mutableFloatStateOf(0f) }
+    var activeIsWideScreen by remember { mutableStateOf(false) }
+    var scrollJumpDirection by remember { mutableStateOf(ScrollJumpDirection.NONE) }
+    var scrollJumpHideJob by remember { mutableStateOf<Job?>(null) }
 
-    fun animateCollapseTo(target: Float, onFinished: (() -> Unit)? = null) {
+    fun animateCollapseTo(
+        target: Float,
+        protectFromFling: Boolean = false,
+        onFinished: (() -> Unit)? = null
+    ) {
         snapJob?.cancel()
+        val myToken = ++snapToken
         val start = collapseFraction
         if (kotlin.math.abs(start - target) < 0.005f) {
             collapseFraction = target
+            isProgrammaticTopExpandActive = false
             onFinished?.invoke()
             return
         }
+        isProgrammaticTopExpandActive = protectFromFling && target <= 0.01f
         snapJob = scope.launch {
-            animate(
-                initialValue = start,
-                targetValue = target,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMediumLow
-                )
-            ) { value, _ ->
-                collapseFraction = value.coerceIn(0f, 1f)
+            try {
+                animate(
+                    initialValue = start,
+                    targetValue = target,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                ) { value, _ ->
+                    collapseFraction = value.coerceIn(0f, 1f)
+                }
+                collapseFraction = target.coerceIn(0f, 1f)
+                onFinished?.invoke()
+            } finally {
+                if (snapToken == myToken) {
+                    isProgrammaticTopExpandActive = false
+                }
             }
-            onFinished?.invoke()
         }
     }
 
@@ -229,24 +274,188 @@ fun OrdersScreen(
     suspend fun scrollTabToTop(tab: OrderTab, smooth: Boolean) {
         val listState = if (tab == OrderTab.PENDING_SHIPMENT) pendingListState else shippedListState
         val gridState = if (tab == OrderTab.PENDING_SHIPMENT) pendingGridState else shippedGridState
-        if (smooth && listState.layoutInfo.visibleItemsInfo.isNotEmpty()) {
-            if (listState.firstVisibleItemIndex > 12) {
-                listState.scrollToItem(12, 0)
+        val isActiveTab = latestSelectedTab == tab
+        val useGrid = activeIsWideScreen
+        val myJumpToken = if (isActiveTab) ++jumpToken else -1
+        if (isActiveTab) {
+            scrollJumpHideJob?.cancel()
+            scrollJumpDirection = ScrollJumpDirection.NONE
+            isProgrammaticJumpActive = true
+            // Immediately expand the full header (brand bar, KPI summary card, search & filters) alongside scrolling
+            if (smooth) {
+                animateCollapseTo(0f, protectFromFling = true)
+            } else {
+                snapJob?.cancel()
+                snapToken++
+                isProgrammaticTopExpandActive = false
+                collapseFraction = 0f
             }
-            listState.animateScrollToItem(0, 0)
-        } else {
-            listState.scrollToItem(0, 0)
         }
-        if (smooth && gridState.layoutInfo.visibleItemsInfo.isNotEmpty()) {
-            if (gridState.firstVisibleItemIndex > 12) {
-                gridState.scrollToItem(12, 0)
+        try {
+            if (useGrid) {
+                if (smooth && gridState.layoutInfo.visibleItemsInfo.isNotEmpty()) {
+                    if (gridState.firstVisibleItemIndex > 12) {
+                        gridState.scrollToItem(12, 0)
+                    }
+                    gridState.animateScrollToItem(0, 0)
+                }
+                gridState.scrollToItem(0, 0)
+                listState.scrollToItem(0, 0)
+            } else {
+                if (smooth && listState.layoutInfo.visibleItemsInfo.isNotEmpty()) {
+                    if (listState.firstVisibleItemIndex > 12) {
+                        listState.scrollToItem(12, 0)
+                    }
+                    listState.animateScrollToItem(0, 0)
+                }
+                listState.scrollToItem(0, 0)
+                gridState.scrollToItem(0, 0)
             }
-            gridState.animateScrollToItem(0, 0)
-        } else {
-            gridState.scrollToItem(0, 0)
+            if (latestSelectedTab == tab && collapseFraction > 0.005f && !isProgrammaticTopExpandActive) {
+                animateCollapseTo(0f, protectFromFling = true)
+            }
+        } finally {
+            if (isActiveTab && jumpToken == myJumpToken) {
+                isProgrammaticJumpActive = false
+            }
         }
-        if (latestSelectedTab == tab) {
-            animateCollapseTo(0f)
+    }
+
+    suspend fun scrollTabToBottom(tab: OrderTab, lastIndex: Int) {
+        if (lastIndex <= 0) return
+        val listState = if (tab == OrderTab.PENDING_SHIPMENT) pendingListState else shippedListState
+        val gridState = if (tab == OrderTab.PENDING_SHIPMENT) pendingGridState else shippedGridState
+        val isActiveTab = latestSelectedTab == tab
+        val useGrid = activeIsWideScreen
+        val myJumpToken = if (isActiveTab) ++jumpToken else -1
+        if (isActiveTab) {
+            scrollJumpHideJob?.cancel()
+            scrollJumpDirection = ScrollJumpDirection.NONE
+            isProgrammaticJumpActive = true
+        }
+        try {
+            if (useGrid) {
+                if (gridState.layoutInfo.visibleItemsInfo.isNotEmpty()) {
+                    if (lastIndex - gridState.firstVisibleItemIndex > 14) {
+                        gridState.scrollToItem((lastIndex - 10).coerceAtLeast(0), 0)
+                    }
+                    gridState.animateScrollToItem(lastIndex, 0)
+                } else {
+                    gridState.scrollToItem(lastIndex, 0)
+                }
+                listState.scrollToItem(lastIndex, 0)
+            } else {
+                if (listState.layoutInfo.visibleItemsInfo.isNotEmpty()) {
+                    if (lastIndex - listState.firstVisibleItemIndex > 14) {
+                        listState.scrollToItem((lastIndex - 10).coerceAtLeast(0), 0)
+                    }
+                    listState.animateScrollToItem(lastIndex, 0)
+                } else {
+                    listState.scrollToItem(lastIndex, 0)
+                }
+                gridState.scrollToItem(lastIndex, 0)
+            }
+        } finally {
+            if (isActiveTab && jumpToken == myJumpToken) {
+                isProgrammaticJumpActive = false
+            }
+        }
+    }
+
+    fun launchScrollTabToTop(tab: OrderTab) {
+        activeScrollJumpJob?.cancel()
+        scrollJumpHideJob?.cancel()
+        scrollJumpDirection = ScrollJumpDirection.NONE
+        activeScrollJumpJob = scope.launch {
+            scrollTabToTop(tab, smooth = true)
+        }
+    }
+
+    fun launchScrollTabToBottom(tab: OrderTab, lastIndex: Int) {
+        activeScrollJumpJob?.cancel()
+        scrollJumpHideJob?.cancel()
+        scrollJumpDirection = ScrollJumpDirection.NONE
+        activeScrollJumpJob = scope.launch {
+            scrollTabToBottom(tab, lastIndex)
+        }
+    }
+
+    // Track scroll direction on the active tab to show top-right ↑ (newest) or bottom-right ↓ (oldest) arrow
+    LaunchedEffect(uiState.selectedTab, activeIsWideScreen) {
+        scrollJumpHideJob?.cancel()
+        scrollJumpDirection = ScrollJumpDirection.NONE
+        val tab = uiState.selectedTab
+        val listState = if (tab == OrderTab.PENDING_SHIPMENT) pendingListState else shippedListState
+        val gridState = if (tab == OrderTab.PENDING_SHIPMENT) pendingGridState else shippedGridState
+        var hasBaseline = false
+        var prevIndex = 0
+        var prevOffset = 0
+
+        snapshotFlow {
+            if (activeIsWideScreen) {
+                Triple(
+                    gridState.firstVisibleItemIndex,
+                    gridState.firstVisibleItemScrollOffset,
+                    Triple(gridState.canScrollBackward, gridState.canScrollForward, gridState.isScrollInProgress)
+                )
+            } else {
+                Triple(
+                    listState.firstVisibleItemIndex,
+                    listState.firstVisibleItemScrollOffset,
+                    Triple(listState.canScrollBackward, listState.canScrollForward, listState.isScrollInProgress)
+                )
+            }
+        }.collect { (curIdx, curOff, flags) ->
+            val (canBack, canForward, isScrolling) = flags
+            if (!hasBaseline) {
+                hasBaseline = true
+                prevIndex = curIdx
+                prevOffset = curOff
+                return@collect
+            }
+            if (isProgrammaticJumpActive) {
+                prevIndex = curIdx
+                prevOffset = curOff
+                return@collect
+            }
+            val movingDown = curIdx > prevIndex || (curIdx == prevIndex && curOff - prevOffset > 6)
+            val movingUp = curIdx < prevIndex || (curIdx == prevIndex && prevOffset - curOff > 6)
+            prevIndex = curIdx
+            prevOffset = curOff
+
+            when {
+                movingDown && canForward -> {
+                    scrollJumpDirection = ScrollJumpDirection.DOWN_TO_OLDEST
+                    scrollJumpHideJob?.cancel()
+                    scrollJumpHideJob = scope.launch {
+                        delay(2600L)
+                        scrollJumpDirection = ScrollJumpDirection.NONE
+                    }
+                }
+                movingUp && canBack -> {
+                    scrollJumpDirection = ScrollJumpDirection.UP_TO_NEWEST
+                    scrollJumpHideJob?.cancel()
+                    scrollJumpHideJob = scope.launch {
+                        delay(2600L)
+                        scrollJumpDirection = ScrollJumpDirection.NONE
+                    }
+                }
+                !canBack && scrollJumpDirection == ScrollJumpDirection.UP_TO_NEWEST -> {
+                    scrollJumpHideJob?.cancel()
+                    scrollJumpDirection = ScrollJumpDirection.NONE
+                }
+                !canForward && scrollJumpDirection == ScrollJumpDirection.DOWN_TO_OLDEST -> {
+                    scrollJumpHideJob?.cancel()
+                    scrollJumpDirection = ScrollJumpDirection.NONE
+                }
+                !isScrolling && scrollJumpDirection != ScrollJumpDirection.NONE -> {
+                    scrollJumpHideJob?.cancel()
+                    scrollJumpHideJob = scope.launch {
+                        delay(2600L)
+                        scrollJumpDirection = ScrollJumpDirection.NONE
+                    }
+                }
+            }
         }
     }
 
@@ -309,6 +518,9 @@ fun OrdersScreen(
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 val deltaY = available.y
+                if (source == NestedScrollSource.UserInput && kotlin.math.abs(deltaY) > 1f) {
+                    activeScrollJumpJob?.cancel()
+                }
                 val activeList = if (latestSelectedTab == OrderTab.PENDING_SHIPMENT) pendingListState else shippedListState
                 val activeGrid = if (latestSelectedTab == OrderTab.PENDING_SHIPMENT) pendingGridState else shippedGridState
                 val canCollapse = activeList.canScrollForward ||
@@ -316,7 +528,9 @@ fun OrdersScreen(
                     collapseFraction > 0.01f
                 // Dragging finger upward (scrolling down through orders): collapse header smoothly first
                 if (deltaY < 0f && collapseFraction < 1f && canCollapse) {
+                    isProgrammaticTopExpandActive = false
                     snapJob?.cancel()
+                    snapToken++
                     val currentPx = collapseFraction * maxCollapsePx
                     val nextPx = (currentPx - deltaY).coerceIn(0f, maxCollapsePx)
                     val consumed = currentPx - nextPx // negative value
@@ -334,18 +548,26 @@ fun OrdersScreen(
                 val deltaY = available.y
                 // Dragging finger downward after reaching top of order list: expand header smoothly before pull-to-refresh
                 if (deltaY > 0f && collapseFraction > 0f) {
+                    if (source == NestedScrollSource.UserInput) {
+                        isProgrammaticTopExpandActive = false
+                    }
                     snapJob?.cancel()
+                    snapToken++
                     val currentPx = collapseFraction * maxCollapsePx
                     val nextPx = (currentPx - deltaY).coerceIn(0f, maxCollapsePx)
                     val consumedBack = currentPx - nextPx // positive value
                     collapseFraction = (nextPx / maxCollapsePx).coerceIn(0f, 1f)
                     return Offset(0f, consumedBack)
                 }
+                // While in multi-select mode, consume remaining downward overscroll so PullToRefreshBox never pulls or triggers refresh
+                if (latestIsShippedSelectionMode && deltaY > 0f) {
+                    return Offset(0f, deltaY)
+                }
                 return Offset.Zero
             }
 
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                if (collapseFraction in 0.02f..0.98f) {
+                if (!isProgrammaticTopExpandActive && collapseFraction in 0.02f..0.98f) {
                     val target = if (collapseFraction >= 0.42f) 1f else 0f
                     animateCollapseTo(target)
                 }
@@ -444,8 +666,13 @@ fun OrdersScreen(
                         viewModel.prepareBatchTrackingScreen()
                         showBatchTrackingScreen = true
                     },
-                    onRefreshClick = viewModel::refreshCurrentTab,
-                    onAccountClick = viewModel::openAccountSheet
+                    onRefreshClick = {
+                        if (!uiState.isShippedSelectionMode) {
+                            viewModel.refreshCurrentTab()
+                        }
+                    },
+                    onAccountClick = viewModel::openAccountSheet,
+                    refreshEnabled = !uiState.isShippedSelectionMode
                 )
 
                 if (uiState.authStatus == AuthStatus.NEEDS_MANUAL_LOGIN &&
@@ -504,14 +731,24 @@ fun OrdersScreen(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
+                        .onGloballyPositioned { coords ->
+                            listViewportTopPx = coords.boundsInRoot().top
+                        }
                 ) {
                     val isWideScreen = maxWidth >= 600.dp
+                    LaunchedEffect(isWideScreen) {
+                        activeIsWideScreen = isWideScreen
+                    }
                     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                     val listBottomPadding = navBarBottom + 104.dp
 
                     PullToRefreshBox(
-                        isRefreshing = uiState.isRefreshing,
-                        onRefresh = viewModel::refreshCurrentTab,
+                        isRefreshing = if (uiState.isShippedSelectionMode) false else uiState.isRefreshing,
+                        onRefresh = {
+                            if (!uiState.isShippedSelectionMode) {
+                                viewModel.refreshCurrentTab()
+                            }
+                        },
                         modifier = Modifier.fillMaxSize()
                     ) {
                         Box(
@@ -526,6 +763,7 @@ fun OrdersScreen(
                         ) {
                             HorizontalPager(
                                 state = pagerState,
+                                userScrollEnabled = !uiState.isShippedSelectionMode,
                                 pageSpacing = 12.dp,
                                 beyondViewportPageCount = 1,
                                 modifier = Modifier
@@ -641,10 +879,30 @@ fun OrdersScreen(
                                                     key = { itemKey(it) },
                                                     contentType = { "order_card" }
                                                 ) { order ->
+                                                    val isShippedPage = pageTab == OrderTab.RECENT_SHIPPED
+                                                    val orderKey = itemKey(order)
                                                     OrderCard(
                                                         order = order,
                                                         onViewDetailClick = viewModel::openOrderDetail,
-                                                        onViewLogisticsClick = viewModel::viewLogistics
+                                                        onViewLogisticsClick = viewModel::viewLogistics,
+                                                        selectionMode = isShippedPage && uiState.isShippedSelectionMode,
+                                                        isSelected = isShippedPage && orderKey in uiState.selectedShippedOrderKeys,
+                                                        onLongClick = if (isShippedPage) {
+                                                            {
+                                                                hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                viewModel.enterShippedSelection(order)
+                                                            }
+                                                        } else {
+                                                            null
+                                                        },
+                                                        onToggleSelect = if (isShippedPage) {
+                                                            {
+                                                                hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                viewModel.toggleShippedOrderSelection(order)
+                                                            }
+                                                        } else {
+                                                            null
+                                                        }
                                                     )
                                                 }
                                             }
@@ -667,13 +925,178 @@ fun OrdersScreen(
                                                     key = { itemKey(it) },
                                                     contentType = { "order_card" }
                                                 ) { order ->
+                                                    val isShippedPage = pageTab == OrderTab.RECENT_SHIPPED
+                                                    val orderKey = itemKey(order)
                                                     OrderCard(
                                                         order = order,
                                                         onViewDetailClick = viewModel::openOrderDetail,
-                                                        onViewLogisticsClick = viewModel::viewLogistics
+                                                        onViewLogisticsClick = viewModel::viewLogistics,
+                                                        selectionMode = isShippedPage && uiState.isShippedSelectionMode,
+                                                        isSelected = isShippedPage && orderKey in uiState.selectedShippedOrderKeys,
+                                                        onLongClick = if (isShippedPage) {
+                                                            {
+                                                                hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                viewModel.enterShippedSelection(order)
+                                                            }
+                                                        } else {
+                                                            null
+                                                        },
+                                                        onToggleSelect = if (isShippedPage) {
+                                                            {
+                                                                hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                viewModel.toggleShippedOrderSelection(order)
+                                                            }
+                                                        } else {
+                                                            null
+                                                        }
                                                     )
                                                 }
                                             }
+                                        }
+                                    }
+
+                                    // WeChat-style floating "↓ 选择到这里" / "↑ 选择到这里" capsule on 近两天已发货
+                                    if (pageTab == OrderTab.RECENT_SHIPPED && uiState.isShippedSelectionMode && pageOrders.isNotEmpty()) {
+                                        val orderedShippedKeys = remember(pageOrders) {
+                                            pageOrders.map(::itemKey)
+                                        }
+                                        var viewportTopInRoot by remember { mutableFloatStateOf(0f) }
+                                        var viewportHeightPx by remember { mutableFloatStateOf(0f) }
+                                        var measuredDownPillBottomOffsetPx by remember { mutableFloatStateOf(-1f) }
+                                        var measuredUpPillTopFromBottomPx by remember { mutableFloatStateOf(-1f) }
+
+                                        val checkboxRadiusPx = with(density) { 11.dp.toPx() }
+                                        val defaultDownPillBottomPx = with(density) { (8.dp + 42.dp).toPx() }
+                                        val defaultUpPillTopFromBottomPx = with(density) { (navBarBottom + 78.dp + 42.dp).toPx() }
+                                        val bottomBarTopFromBottomPx = with(density) { (navBarBottom + 66.dp).toPx() }
+
+                                        // Invisible full-size anchor measuring exact viewport box bounds in root space
+                                        Box(
+                                            modifier = Modifier
+                                                .matchParentSize()
+                                                .onGloballyPositioned { coords ->
+                                                    val bounds = coords.boundsInRoot()
+                                                    viewportTopInRoot = bounds.top
+                                                    viewportHeightPx = bounds.height
+                                                }
+                                        )
+
+                                        val rangePillState by remember(
+                                            orderedShippedKeys,
+                                            uiState.selectedShippedOrderKeys,
+                                            uiState.shippedSelectionAnchorKey,
+                                            isWideScreen,
+                                            checkboxRadiusPx,
+                                            defaultDownPillBottomPx,
+                                            defaultUpPillTopFromBottomPx,
+                                            bottomBarTopFromBottomPx
+                                        ) {
+                                            derivedStateOf {
+                                                val vHeight = viewportHeightPx
+                                                if (vHeight <= 0f) return@derivedStateOf null
+
+                                                val downPillBottomPx = if (measuredDownPillBottomOffsetPx > 0f) {
+                                                    measuredDownPillBottomOffsetPx
+                                                } else {
+                                                    defaultDownPillBottomPx
+                                                }
+                                                val upPillTopFromBottomPx = if (measuredUpPillTopFromBottomPx > 0f) {
+                                                    measuredUpPillTopFromBottomPx
+                                                } else {
+                                                    defaultUpPillTopFromBottomPx
+                                                }
+                                                val upPillTopPx = (vHeight - upPillTopFromBottomPx).coerceAtLeast(0f)
+                                                val bottomBarTopPx = (vHeight - bottomBarTopFromBottomPx).coerceAtLeast(0f)
+
+                                                val visibleBounds = if (isWideScreen) {
+                                                    val layoutInfo = shippedGridState.layoutInfo
+                                                    val startOffset = layoutInfo.viewportStartOffset
+                                                    layoutInfo.visibleItemsInfo.mapNotNull { info ->
+                                                        val key = orderedShippedKeys.getOrNull(info.index) ?: return@mapNotNull null
+                                                        val itemTop = (info.offset.y - startOffset).toFloat()
+                                                        val centerY = itemTop + info.size.height / 2f
+                                                        VisibleOrderCheckboxBound(
+                                                            key = key,
+                                                            index = info.index,
+                                                            checkboxTopPx = centerY - checkboxRadiusPx,
+                                                            checkboxBottomPx = centerY + checkboxRadiusPx
+                                                        )
+                                                    }
+                                                } else {
+                                                    val layoutInfo = shippedListState.layoutInfo
+                                                    val startOffset = layoutInfo.viewportStartOffset
+                                                    layoutInfo.visibleItemsInfo.mapNotNull { info ->
+                                                        val key = orderedShippedKeys.getOrNull(info.index) ?: return@mapNotNull null
+                                                        val itemTop = (info.offset - startOffset).toFloat()
+                                                        val centerY = itemTop + info.size / 2f
+                                                        VisibleOrderCheckboxBound(
+                                                            key = key,
+                                                            index = info.index,
+                                                            checkboxTopPx = centerY - checkboxRadiusPx,
+                                                            checkboxBottomPx = centerY + checkboxRadiusPx
+                                                        )
+                                                    }
+                                                }
+
+                                                resolveRangeSelectPillForBounds(
+                                                    orderedKeys = orderedShippedKeys,
+                                                    selectedKeys = uiState.selectedShippedOrderKeys,
+                                                    anchorKey = uiState.shippedSelectionAnchorKey,
+                                                    visibleBounds = visibleBounds,
+                                                    downPillBottomPx = downPillBottomPx,
+                                                    upPillTopPx = upPillTopPx,
+                                                    bottomBarTopPx = bottomBarTopPx
+                                                )
+                                            }
+                                        }
+
+                                        val activePill = rangePillState
+                                        androidx.compose.animation.AnimatedVisibility(
+                                            visible = activePill?.direction == RangePillDirection.DOWN_TO_HERE,
+                                            enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.92f, animationSpec = tween(150)),
+                                            exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.92f, animationSpec = tween(120)),
+                                            modifier = Modifier
+                                                .align(Alignment.TopStart)
+                                                .padding(start = 16.dp, top = 8.dp)
+                                        ) {
+                                            WeChatRangeSelectPill(
+                                                direction = RangePillDirection.DOWN_TO_HERE,
+                                                onPillVisualBoundsChanged = { _, bottomInRoot ->
+                                                    val relBottom = bottomInRoot - viewportTopInRoot
+                                                    if (relBottom > 0f && kotlin.math.abs(relBottom - measuredDownPillBottomOffsetPx) > 1f) {
+                                                        measuredDownPillBottomOffsetPx = relBottom
+                                                    }
+                                                },
+                                                onClick = {
+                                                    val target = activePill?.targetKey ?: return@WeChatRangeSelectPill
+                                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    viewModel.selectShippedRangeTo(target)
+                                                }
+                                            )
+                                        }
+
+                                        androidx.compose.animation.AnimatedVisibility(
+                                            visible = activePill?.direction == RangePillDirection.UP_TO_HERE,
+                                            enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.92f, animationSpec = tween(150)),
+                                            exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.92f, animationSpec = tween(120)),
+                                            modifier = Modifier
+                                                .align(Alignment.BottomStart)
+                                                .padding(start = 16.dp, bottom = navBarBottom + 78.dp)
+                                        ) {
+                                            WeChatRangeSelectPill(
+                                                direction = RangePillDirection.UP_TO_HERE,
+                                                onPillVisualBoundsChanged = { topInRoot, _ ->
+                                                    val fromBottom = (viewportTopInRoot + viewportHeightPx) - topInRoot
+                                                    if (fromBottom > 0f && kotlin.math.abs(fromBottom - measuredUpPillTopFromBottomPx) > 1f) {
+                                                        measuredUpPillTopFromBottomPx = fromBottom
+                                                    }
+                                                },
+                                                onClick = {
+                                                    val target = activePill?.targetKey ?: return@WeChatRangeSelectPill
+                                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    viewModel.selectShippedRangeTo(target)
+                                                }
+                                            )
                                         }
                                     }
                                 }
@@ -709,44 +1132,120 @@ fun OrdersScreen(
             onOutcome = viewModel::onSilentEngineOutcome
         )
 
-        // Layer 2: Floating Liquid Glass Bottom Tab Bar hovering directly over scrolling order cards
-        FloatingLiquidOrderTabBar(
-            backdrop = ordersPageBackdrop,
-            selectedTab = uiState.selectedTab,
-            tabPositionProvider = {
-                (pagerState.currentPage + pagerState.currentPageOffsetFraction)
-                    .coerceIn(0f, (orderTabs.size - 1).toFloat())
-            },
-            tabCounts = uiState.tabCounts,
-            onSelectTab = { tab ->
-                viewModel.selectTab(tab)
-                val targetPage = orderTabs.indexOf(tab).coerceAtLeast(0)
-                if (pagerState.currentPage != targetPage || pagerState.currentPageOffsetFraction != 0f) {
-                    scope.launch {
-                        pagerState.animateScrollToPage(
-                            page = targetPage,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                stiffness = Spring.StiffnessMedium
-                            )
-                        )
-                    }
-                }
-            },
-            onDoubleTapActiveTab = { tab ->
-                if (tab == latestSelectedTab) {
-                    hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    scope.launch {
-                        scrollTabToTop(tab, smooth = true)
-                    }
-                }
-            },
+        // Layer 2: Floating Liquid Glass Bottom Tab Bar (hidden smoothly during multi-select)
+        AnimatedVisibility(
+            visible = !uiState.isShippedSelectionMode,
+            enter = fadeIn(tween(180)) + slideInVertically(initialOffsetY = { it / 2 }, animationSpec = tween(200)),
+            exit = fadeOut(tween(140)) + slideOutVertically(targetOffsetY = { it / 2 }, animationSpec = tween(160)),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 10.dp)
                 .widthIn(max = 420.dp)
-        )
+        ) {
+            FloatingLiquidOrderTabBar(
+                backdrop = ordersPageBackdrop,
+                selectedTab = uiState.selectedTab,
+                tabPositionProvider = {
+                    (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+                        .coerceIn(0f, (orderTabs.size - 1).toFloat())
+                },
+                tabCounts = uiState.tabCounts,
+                onSelectTab = { tab ->
+                    viewModel.selectTab(tab)
+                    val targetPage = orderTabs.indexOf(tab).coerceAtLeast(0)
+                    if (pagerState.currentPage != targetPage || pagerState.currentPageOffsetFraction != 0f) {
+                        scope.launch {
+                            pagerState.animateScrollToPage(
+                                page = targetPage,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMedium
+                                )
+                            )
+                        }
+                    }
+                },
+                onDoubleTapActiveTab = { tab ->
+                    if (tab == latestSelectedTab) {
+                        hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        launchScrollTabToTop(tab)
+                    }
+                }
+            )
+        }
+
+        // Layer 2b: Floating Batch Selection Bottom Bar sharing the exact Liquid Glass surface
+        val allVisibleShippedSelected = remember(uiState.filteredOrders, uiState.selectedShippedOrderKeys, uiState.selectedTab) {
+            uiState.selectedTab == OrderTab.RECENT_SHIPPED &&
+                uiState.filteredOrders.isNotEmpty() &&
+                uiState.filteredOrders.all { orderSelectionKey(it) in uiState.selectedShippedOrderKeys }
+        }
+        AnimatedVisibility(
+            visible = uiState.isShippedSelectionMode,
+            enter = fadeIn(tween(180)) + slideInVertically(initialOffsetY = { it / 2 }, animationSpec = tween(220)),
+            exit = fadeOut(tween(140)) + slideOutVertically(targetOffsetY = { it / 2 }, animationSpec = tween(160)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .widthIn(max = 460.dp)
+        ) {
+            BatchSelectionBottomBar(
+                backdrop = ordersPageBackdrop,
+                selectedCount = uiState.selectedShippedCount,
+                allSelected = allVisibleShippedSelected,
+                onCancel = viewModel::exitShippedSelection,
+                onToggleSelectAll = {
+                    hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    viewModel.toggleSelectAllVisibleShipped()
+                },
+                onConfirmBatchTrack = {
+                    if (viewModel.launchBatchTrackingForSelectedOrders()) {
+                        showBatchTrackingScreen = true
+                    }
+                }
+            )
+        }
+
+        // Layer 2c: Liquid Glass quick-jump scroll arrows (kept outside ordersPageBackdrop to prevent self-sampling)
+        val topJumpPadding = with(density) { listViewportTopPx.toDp() } + 8.dp
+        val overlayNavBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        AnimatedVisibility(
+            visible = scrollJumpDirection == ScrollJumpDirection.UP_TO_NEWEST && uiState.filteredOrders.size > 1,
+            enter = fadeIn(tween(160)) + scaleIn(initialScale = 0.88f, animationSpec = tween(160)),
+            exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.88f, animationSpec = tween(140)),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = topJumpPadding, end = 16.dp)
+        ) {
+            FloatingScrollJumpButton(
+                pointUp = true,
+                backdrop = ordersPageBackdrop,
+                onClick = {
+                    hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    launchScrollTabToTop(latestSelectedTab)
+                }
+            )
+        }
+
+        AnimatedVisibility(
+            visible = scrollJumpDirection == ScrollJumpDirection.DOWN_TO_OLDEST && uiState.filteredOrders.size > 1,
+            enter = fadeIn(tween(160)) + scaleIn(initialScale = 0.88f, animationSpec = tween(160)),
+            exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.88f, animationSpec = tween(140)),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(bottom = overlayNavBarBottom + 78.dp, end = 16.dp)
+        ) {
+            FloatingScrollJumpButton(
+                pointUp = false,
+                backdrop = ordersPageBackdrop,
+                onClick = {
+                    hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    launchScrollTabToBottom(latestSelectedTab, uiState.filteredOrders.lastIndex)
+                }
+            )
+        }
 
     // Secondary Screen: Batch Logistics Tracking ("批量查物流")
     AnimatedVisibility(
@@ -943,9 +1442,13 @@ fun OrdersScreen(
     }
 }
 
-private fun itemKey(order: OrderItem): String {
-    return if (order.id.isNotBlank()) order.id else "${order.orderNo}_${order.createTimeText}_${order.senderName}"
+private enum class ScrollJumpDirection {
+    NONE,
+    UP_TO_NEWEST,
+    DOWN_TO_OLDEST
 }
+
+private fun itemKey(order: OrderItem): String = orderSelectionKey(order)
 
 @Composable
 private fun EmptyStateCard(

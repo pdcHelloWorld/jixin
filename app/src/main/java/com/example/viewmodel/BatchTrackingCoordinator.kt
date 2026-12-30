@@ -163,6 +163,7 @@ class BatchTrackingCoordinator(
     private var nextAdvanceJob: Job? = null
     private var bypassCacheForCurrentRun: Boolean = false
     private var forceReloadNextItem: Boolean = false
+    private var lastManualSelectedOrders: List<OrderItem> = emptyList()
 
     fun syncProvinceScope(provinceScope: ProvinceScope) {
         val current = _uiState.value
@@ -170,6 +171,20 @@ class BatchTrackingCoordinator(
         pauseBatchQuery()
         prepJob?.cancel()
         val existingRange = current.selectedRange
+        if (existingRange?.preset == BatchTimePreset.SELECTED_ORDERS) {
+            lastManualSelectedOrders = emptyList()
+            _uiState.update {
+                it.copy(
+                    activeProvinceScope = provinceScope,
+                    selectedRange = null,
+                    items = emptyList(),
+                    totalShippedInRange = 0,
+                    filteredOutWithoutNumberCount = 0,
+                    prepError = null
+                )
+            }
+            return
+        }
         _uiState.update {
             it.copy(
                 activeProvinceScope = provinceScope,
@@ -338,6 +353,12 @@ class BatchTrackingCoordinator(
             openAnchorOrderSheet()
             return
         }
+        if (preset == BatchTimePreset.SELECTED_ORDERS) {
+            if (lastManualSelectedOrders.isNotEmpty()) {
+                startBatchFromSelectedOrders(lastManualSelectedOrders, _uiState.value.activeProvinceScope)
+            }
+            return
+        }
         val range = buildPresetRange(preset, System.currentTimeMillis())
         loadOrdersForRange(range, forceRefresh = false)
     }
@@ -360,8 +381,116 @@ class BatchTrackingCoordinator(
         loadOrdersForRange(range, forceRefresh = false)
     }
 
+    fun startBatchFromSelectedOrders(
+        selectedOrders: List<OrderItem>,
+        provinceScope: ProvinceScope
+    ) {
+        val deduped = selectedOrders.distinctBy { orderSelectionKey(it) }
+        if (deduped.isEmpty()) return
+
+        pauseBatchQuery()
+        prepJob?.cancel()
+        lastManualSelectedOrders = deduped
+
+        val now = System.currentTimeMillis()
+        val timestamps = deduped.mapNotNull { it.createTimeMs }
+        val startMs = timestamps.minOrNull() ?: now
+        val endMs = timestamps.maxOrNull() ?: now
+        val range = BatchTimeRange(
+            preset = BatchTimePreset.SELECTED_ORDERS,
+            startMs = startMs,
+            endMs = maxOf(startMs, endMs),
+            displayLabel = "手动选择 ${deduped.size} 单"
+        )
+
+        _uiState.update {
+            it.copy(
+                activeProvinceScope = provinceScope,
+                selectedRange = range,
+                isPreparingOrders = true,
+                prepStatusText = "正在读取已选 ${deduped.size} 单的物流单号…",
+                prepError = null,
+                items = emptyList(),
+                totalShippedInRange = deduped.size,
+                filteredOutWithoutNumberCount = 0,
+                selectedTab = BatchTrackingTab.NO_TRACE
+            )
+        }
+
+        prepJob = scope.launch {
+            try {
+                val cachedMap = repository.getCachedLogisticsSnapshot()
+                val missingCount = deduped.count {
+                    it.id.isNotBlank() &&
+                        it.listLogisticsNumbers.isEmpty() &&
+                        cachedMap[it.id] == null
+                }
+                if (missingCount > 0) {
+                    _uiState.update {
+                        it.copy(prepStatusText = "正在读取订单物流单号 0/$missingCount…")
+                    }
+                    repository.enrichMissingLogisticsForOrders(deduped) { _, _, done, total ->
+                        _uiState.update {
+                            it.copy(prepStatusText = "正在读取订单物流单号 $done/$total…")
+                        }
+                    }
+                }
+
+                val logisticsSnapshot = repository.getCachedLogisticsSnapshot()
+                if (logisticsSnapshot.isNotEmpty()) {
+                    onLogisticsDiscovered(logisticsSnapshot)
+                }
+
+                val builtItems = buildBatchItems(deduped, logisticsSnapshot)
+                val ordersWithNumbers = builtItems.map { it.order.id.ifBlank { it.order.orderNo } }.toSet().size
+                val withoutNumberCount = (deduped.size - ordersWithNumbers).coerceAtLeast(0)
+
+                _uiState.update {
+                    it.copy(
+                        isPreparingOrders = false,
+                        prepStatusText = "",
+                        prepError = null,
+                        totalShippedInRange = deduped.size,
+                        filteredOutWithoutNumberCount = withoutNumberCount,
+                        items = builtItems,
+                        selectedTab = BatchTrackingTab.NO_TRACE
+                    )
+                }
+
+                if (builtItems.isNotEmpty()) {
+                    startBatchQuery(retryAll = false)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: AuthExpiredException) {
+                _uiState.update {
+                    it.copy(
+                        isPreparingOrders = false,
+                        prepStatusText = "",
+                        prepError = "后台登录状态已过期，请返回首页自动重新登录后再试"
+                    )
+                }
+                onAuthExpired()
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isPreparingOrders = false,
+                        prepStatusText = "",
+                        prepError = e.message ?: "读取已选订单物流单号失败，请检查网络后重试"
+                    )
+                }
+            }
+        }
+    }
+
     fun reloadCurrentRange() {
         val currentRange = _uiState.value.selectedRange ?: return
+        if (currentRange.preset == BatchTimePreset.SELECTED_ORDERS) {
+            if (lastManualSelectedOrders.isNotEmpty()) {
+                startBatchFromSelectedOrders(lastManualSelectedOrders, _uiState.value.activeProvinceScope)
+            }
+            return
+        }
         val refreshedRange = refreshRangeForReload(currentRange, System.currentTimeMillis())
         loadOrdersForRange(refreshedRange, forceRefresh = true)
     }
@@ -845,7 +974,8 @@ class BatchTrackingCoordinator(
                 BatchTimePreset.LAST_48H -> (nowMs - 48L * hourMs) to nowMs
                 BatchTimePreset.LAST_3D -> (nowMs - 72L * hourMs) to nowMs
                 BatchTimePreset.CUSTOM,
-                BatchTimePreset.AFTER_ORDER -> TimeFilterUtils.startOfDayMs(nowMs) to nowMs
+                BatchTimePreset.AFTER_ORDER,
+                BatchTimePreset.SELECTED_ORDERS -> TimeFilterUtils.startOfDayMs(nowMs) to nowMs
             }
             return BatchTimeRange(
                 preset = preset,
@@ -859,7 +989,8 @@ class BatchTrackingCoordinator(
             range: BatchTimeRange,
             nowMs: Long = System.currentTimeMillis()
         ): BatchTimeRange = when (range.preset) {
-            BatchTimePreset.CUSTOM -> range
+            BatchTimePreset.CUSTOM,
+            BatchTimePreset.SELECTED_ORDERS -> range
             BatchTimePreset.AFTER_ORDER -> range.copy(endMs = maxOf(nowMs, range.startMs))
             BatchTimePreset.TODAY,
             BatchTimePreset.LAST_6H,

@@ -63,6 +63,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
@@ -151,7 +152,8 @@ fun CollapsibleOrdersHeader(
     onBatchTrackingClick: () -> Unit,
     onRefreshClick: () -> Unit,
     onAccountClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    refreshEnabled: Boolean = true
 ) {
     val extColors = LocalYouxinColors.current
     val haptic = LocalHapticFeedback.current
@@ -470,7 +472,10 @@ fun CollapsibleOrdersHeader(
 
                         IconButton(
                             onClick = onRefreshClick,
-                            modifier = Modifier.testTag("refresh_orders_button")
+                            enabled = refreshEnabled,
+                            modifier = Modifier
+                                .alpha(if (refreshEnabled) 1f else 0.38f)
+                                .testTag("refresh_orders_button")
                         ) {
                             SpinningRefreshIcon(
                                 isSpinning = isLoadingOrRefreshing,

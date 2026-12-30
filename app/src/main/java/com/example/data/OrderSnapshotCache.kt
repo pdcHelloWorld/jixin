@@ -190,6 +190,12 @@ class OrderSnapshotCache(private val context: Context) {
         if (item.listLogisticsRawNote.isNotBlank()) {
             put("listLogisticsRawNote", item.listLogisticsRawNote)
         }
+        if (item.orderType.isNotBlank()) {
+            put("orderType", item.orderType)
+        }
+        if (item.orderTypeLabel.isNotBlank()) {
+            put("orderTypeLabel", item.orderTypeLabel)
+        }
     }
 
     private fun decodeOrderItem(obj: JSONObject): OrderItem {
@@ -218,7 +224,9 @@ class OrderSnapshotCache(private val context: Context) {
             isShipped = obj.optBoolean("isShipped", false),
             isPending = obj.optBoolean("isPending", false),
             listLogisticsNumbers = nums,
-            listLogisticsRawNote = obj.optString("listLogisticsRawNote", "")
+            listLogisticsRawNote = obj.optString("listLogisticsRawNote", ""),
+            orderType = obj.optString("orderType", ""),
+            orderTypeLabel = obj.optString("orderTypeLabel", "")
         )
     }
 }

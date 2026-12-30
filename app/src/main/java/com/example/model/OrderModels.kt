@@ -46,7 +46,9 @@ data class OrderItem(
     val isShipped: Boolean,
     val isPending: Boolean,
     val listLogisticsNumbers: List<String> = emptyList(),
-    val listLogisticsRawNote: String = ""
+    val listLogisticsRawNote: String = "",
+    val orderType: String = "",
+    val orderTypeLabel: String = ""
 )
 
 @Immutable

@@ -24,7 +24,8 @@ enum class BatchTimePreset(val label: String) {
     LAST_48H("近48小时"),
     LAST_3D("近3天"),
     CUSTOM("自定义时段"),
-    AFTER_ORDER("自某订单后")
+    AFTER_ORDER("自某订单后"),
+    SELECTED_ORDERS("已选订单")
 }
 
 @Immutable
