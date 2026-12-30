@@ -116,4 +116,6 @@
     <string name="action_check_update">检查 GitHub 新版本</string>
     <string name="title_data_analytics">数据分析</string>
     <string name="subtitle_data_analytics_entry">按地区与任意时段统计全状态订单量、总价、均价及图表对比</string>
+    <string name="title_changelog">更新日志</string>
+    <string name="action_open_changelog">查看更新日志</string>
 </resources>

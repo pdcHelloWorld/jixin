@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
 import com.example.data.AppUpdateManager
 import com.example.data.AuthExpiredException
+import com.example.data.ChangelogRepository
 import com.example.data.OrderApiClient
 import com.example.data.OrderJsonParser
 import com.example.data.OrderRepository
@@ -23,6 +24,7 @@ import com.example.model.AuthStatus
 import com.example.model.BatchQueryOutcome
 import com.example.model.BatchTimePreset
 import com.example.model.BatchTrackingTab
+import com.example.model.ChangelogUiState
 import com.example.model.GitHubReleaseInfo
 import com.example.model.InlineTrackingState
 import com.example.model.LogisticsState
@@ -182,6 +184,10 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
     )
     val analyticsUiState: StateFlow<AnalyticsUiState> = analyticsCoordinator.uiState
 
+    private val changelogRepository = ChangelogRepository(application.applicationContext)
+    private val _changelogUiState = MutableStateFlow(ChangelogUiState())
+    val changelogUiState: StateFlow<ChangelogUiState> = _changelogUiState.asStateFlow()
+
     private var activeFetchJob: Job? = null
     private var activeFetchGeneration: Long = 0L
     private var loginJob: Job? = null
@@ -192,6 +198,7 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
     private var logisticsSearchJob: Job? = null
     private var updateCheckJob: Job? = null
     private var updateDownloadJob: Job? = null
+    private var changelogSyncJob: Job? = null
 
     private val rejectedAuthTokens = LinkedHashSet<String>()
     private var consecutiveAuthRetries: Int = 0
@@ -867,6 +874,66 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setPreferUpdateMirror(prefer: Boolean) {
         _uiState.update { it.copy(preferUpdateMirror = prefer) }
+    }
+
+    fun ensureChangelogLoaded() {
+        val current = _changelogUiState.value
+        if (current.hasLoadedOnce) {
+            if (!current.isRefreshing && current.releases.isNotEmpty() &&
+                current.syncSource != com.example.model.ChangelogSyncSource.GITHUB
+            ) {
+                reloadChangelog()
+            }
+            return
+        }
+        _changelogUiState.update { it.copy(isLoading = true, errorMessage = null) }
+        viewModelScope.launch {
+            val initial = changelogRepository.loadInitialSnapshot()
+            _changelogUiState.update {
+                it.copy(
+                    releases = initial.releases,
+                    isLoading = false,
+                    hasLoadedOnce = true,
+                    syncSource = initial.source,
+                    lastSyncedAtMs = initial.syncedAtMs,
+                    errorMessage = null
+                )
+            }
+            reloadChangelog()
+        }
+    }
+
+    fun reloadChangelog() {
+        if (_changelogUiState.value.isRefreshing) return
+        changelogSyncJob?.cancel()
+        _changelogUiState.update { it.copy(isRefreshing = true, errorMessage = null) }
+        changelogSyncJob = viewModelScope.launch {
+            val result = changelogRepository.syncFromGitHub()
+            result.fold(
+                onSuccess = { snapshot ->
+                    _changelogUiState.update {
+                        it.copy(
+                            releases = snapshot.releases,
+                            isLoading = false,
+                            isRefreshing = false,
+                            hasLoadedOnce = true,
+                            syncSource = snapshot.source,
+                            lastSyncedAtMs = snapshot.syncedAtMs,
+                            errorMessage = null
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _changelogUiState.update {
+                        it.copy(
+                            isLoading = false,
+                            isRefreshing = false,
+                            errorMessage = err.message ?: "暂时无法连接 GitHub 获取时间线"
+                        )
+                    }
+                }
+            )
+        }
     }
 
     fun checkForAppUpdate(manual: Boolean = true) {

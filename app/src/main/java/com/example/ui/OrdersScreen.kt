@@ -144,6 +144,7 @@ fun OrdersScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val batchUiState by viewModel.batchUiState.collectAsStateWithLifecycle()
     val analyticsUiState by viewModel.analyticsUiState.collectAsStateWithLifecycle()
+    val changelogUiState by viewModel.changelogUiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -153,6 +154,7 @@ fun OrdersScreen(
     val searchFocusRequester = remember { FocusRequester() }
     var showBatchTrackingScreen by remember { mutableStateOf(false) }
     var showAnalyticsScreen by remember { mutableStateOf(false) }
+    var showChangelogScreen by remember { mutableStateOf(false) }
     var activeManualTrackingQuery by remember { mutableStateOf<String?>(null) }
 
     BackHandler(enabled = uiState.isShippedSelectionMode && !showBatchTrackingScreen &&
@@ -1310,10 +1312,14 @@ fun OrdersScreen(
             preferUpdateMirror = uiState.preferUpdateMirror,
             onBack = {
                 showAnalyticsScreen = false
+                showChangelogScreen = false
                 viewModel.dismissAccountSheet()
             },
             onOpenAnalytics = {
                 showAnalyticsScreen = true
+            },
+            onOpenChangelog = {
+                showChangelogScreen = true
             },
             onSavePhoneTail = viewModel::updateTrackingPhoneTail,
             onTogglePreferMirror = viewModel::setPreferUpdateMirror,
@@ -1328,10 +1334,12 @@ fun OrdersScreen(
             },
             onSaveAndRelogin = { acc, pwd ->
                 showAnalyticsScreen = false
+                showChangelogScreen = false
                 viewModel.updateCredentialsAndRelogin(acc, pwd)
             },
             onOpenWebLogin = {
                 showAnalyticsScreen = false
+                showChangelogScreen = false
                 viewModel.openInteractiveWebLogin()
             }
         )
@@ -1367,6 +1375,26 @@ fun OrdersScreen(
             onDrillDownProvince = viewModel::drillDownAnalyticsProvince,
             onSelectPartyRole = viewModel::selectAnalyticsPartyRole,
             onSelectPartySortMetric = viewModel::selectAnalyticsPartySortMetric
+        )
+    }
+
+    // Secondary Screen (nested from Settings): Changelog Timeline ("更新日志")
+    AnimatedVisibility(
+        visible = uiState.showAccountSheet && showChangelogScreen,
+        enter = slideInHorizontally(
+            initialOffsetX = { fullWidth -> fullWidth / 3 },
+            animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)
+        ) + fadeIn(animationSpec = tween(durationMillis = 200)),
+        exit = slideOutHorizontally(
+            targetOffsetX = { fullWidth -> fullWidth / 3 },
+            animationSpec = tween(durationMillis = 210, easing = FastOutSlowInEasing)
+        ) + fadeOut(animationSpec = tween(durationMillis = 180))
+    ) {
+        ChangelogScreen(
+            state = changelogUiState,
+            onBack = { showChangelogScreen = false },
+            onEnsureLoaded = viewModel::ensureChangelogLoaded,
+            onRefresh = viewModel::reloadChangelog
         )
     }
     }

@@ -44,10 +44,39 @@ class AppUpdateManager(
             "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"
         private const val RELEASES_LIST_API =
             "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases?per_page=5"
+        private const val RELEASES_ATOM_URL =
+            "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases.atom"
+        private const val LATEST_RELEASE_WEB_URL =
+            "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"
+
+        private const val DEFAULT_RATE_LIMIT_COOLDOWN_MS = 30L * 60L * 1000L
 
         private val SAFE_FILE_NAME_REGEX = Regex("""[^A-Za-z0-9._-]""")
+        private val TAG_IN_URL_REGEX = Regex("""/releases/tag/([^"'<>\s?#]+)""")
+        private val FIRST_ENTRY_REGEX = Regex(
+            """<entry\b[^>]*>(.*?)</entry>""",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
+        )
+        private val TITLE_TAG_REGEX = Regex(
+            """<title\b[^>]*>(.*?)</title>""",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
+        )
+        private val UPDATED_TAG_REGEX = Regex(
+            """<updated\b[^>]*>(.*?)</updated>""",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
+        )
+        private val CONTENT_TAG_REGEX = Regex(
+            """<content\b[^>]*>(.*?)</content>""",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
+        )
+        private val HTML_ENTITY_REGEX = Regex("""&(amp|lt|gt|quot|nbsp|#39);""")
+        private val HTML_BLOCK_BREAK_REGEX = Regex("""(?i)<\s*(br\s*/?|/p|/div|/li|/h[1-6])\s*>""")
+        private val HTML_LIST_ITEM_REGEX = Regex("""(?i)<\s*li\b[^>]*>""")
+        private val HTML_TAG_REGEX = Regex("""<[^>]+>""")
+        private val MULTI_NEWLINE_REGEX = Regex("""\n{3,}""")
 
         private val CHINA_MIRROR_PREFIXES = listOf(
+            "https://githubproxy.cc/",
             "https://ghfast.top/",
             "https://gh-proxy.com/"
         )
@@ -112,11 +141,111 @@ class AppUpdateManager(
                 bytes[2] == 0x03.toByte() &&
                 bytes[3] == 0x04.toByte()
         }
+
+        /**
+         * Extracts the release tag (e.g. `v1.3.1`) from a GitHub `/releases/latest` redirect URL.
+         */
+        internal fun extractReleaseTagFromLocation(locationOrUrl: String?): String? {
+            if (locationOrUrl.isNullOrBlank()) return null
+            val raw = TAG_IN_URL_REGEX.find(locationOrUrl)?.groupValues?.getOrNull(1)?.trim()
+                ?: return null
+            val decoded = runCatching {
+                java.net.URLDecoder.decode(raw, "UTF-8")
+            }.getOrDefault(raw).trim()
+            return decoded.takeIf { it.isNotBlank() }
+        }
+
+        /**
+         * Builds release metadata matching the deterministic CI asset name `youxin-orders-<tag>.apk`
+         * used when checking updates via quota-free web/Atom endpoints.
+         */
+        internal fun buildReleaseInfoFromTag(
+            tagName: String,
+            releaseName: String = tagName,
+            body: String = "",
+            publishedAt: String = ""
+        ): GitHubReleaseInfo {
+            val cleanTag = tagName.trim()
+            val versionName = cleanTag.removePrefix("v").removePrefix("V").ifBlank { "0.0.0" }
+            val apkName = "youxin-orders-$cleanTag.apk"
+            val htmlUrl = "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases/tag/$cleanTag"
+            val downloadUrl =
+                "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases/download/$cleanTag/$apkName"
+            return GitHubReleaseInfo(
+                tagName = cleanTag.ifBlank { "v$versionName" },
+                versionName = versionName,
+                releaseName = releaseName.trim().ifBlank { cleanTag },
+                body = body.trim(),
+                htmlUrl = htmlUrl,
+                publishedAt = publishedAt.trim(),
+                apkName = apkName,
+                apkDownloadUrl = downloadUrl,
+                apkSizeBytes = 0L
+            )
+        }
+
+        private fun unescapeHtmlEntities(input: String): String {
+            return HTML_ENTITY_REGEX.replace(input) { match ->
+                when (match.groupValues[1]) {
+                    "lt" -> "<"
+                    "gt" -> ">"
+                    "quot" -> "\""
+                    "nbsp" -> " "
+                    "#39" -> "'"
+                    "amp" -> "&"
+                    else -> match.value
+                }
+            }
+        }
+
+        private fun htmlContentToPlainText(rawHtml: String): String {
+            if (rawHtml.isBlank()) return ""
+            val decoded = unescapeHtmlEntities(rawHtml)
+            val structured = decoded
+                .replace(HTML_LIST_ITEM_REGEX, "• ")
+                .replace(HTML_BLOCK_BREAK_REGEX, "\n")
+                .replace(HTML_TAG_REGEX, "")
+            return unescapeHtmlEntities(structured)
+                .lines()
+                .map { it.trimEnd() }
+                .joinToString("\n")
+                .replace(MULTI_NEWLINE_REGEX, "\n\n")
+                .trim()
+        }
+
+        /**
+         * Parses the newest release entry from GitHub's public `releases.atom` feed (zero REST API quota).
+         */
+        internal fun parseReleasesAtomXml(xml: String): GitHubReleaseInfo? {
+            if (xml.isBlank()) return null
+            val entry = FIRST_ENTRY_REGEX.find(xml)?.groupValues?.getOrNull(1) ?: return null
+            val tagName = extractReleaseTagFromLocation(entry) ?: return null
+            val rawTitle = TITLE_TAG_REGEX.find(entry)?.groupValues?.getOrNull(1).orEmpty()
+            val title = unescapeHtmlEntities(rawTitle).trim().ifBlank { tagName }
+            val updatedAt = UPDATED_TAG_REGEX.find(entry)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            val rawContent = CONTENT_TAG_REGEX.find(entry)?.groupValues?.getOrNull(1).orEmpty()
+            val body = htmlContentToPlainText(rawContent)
+            return buildReleaseInfoFromTag(
+                tagName = tagName,
+                releaseName = title,
+                body = body,
+                publishedAt = updatedAt
+            )
+        }
     }
 
     // Keep GitHub HTTPS TLS sockets in a dedicated lightweight pool so OrderApiClient evictions
     // never close or contend with update-check/APK download connections (while sharing Dispatcher).
     private val updateConnectionPool = ConnectionPool(2, 30, TimeUnit.SECONDS)
+
+    @Volatile
+    private var cachedLatestEtag: String? = null
+
+    @Volatile
+    private var cachedLatestReleaseInfo: GitHubReleaseInfo? = null
+
+    @Volatile
+    private var apiRateLimitedUntilMs: Long = 0L
 
     private val apiClient: OkHttpClient = (baseClient?.newBuilder() ?: OkHttpClient.Builder())
         .connectionPool(updateConnectionPool)
@@ -126,6 +255,11 @@ class AppUpdateManager(
         .callTimeout(20, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
+        .build()
+
+    private val noRedirectApiClient: OkHttpClient = apiClient.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
         .build()
 
     private val downloadClient: OkHttpClient = (baseClient?.newBuilder() ?: OkHttpClient.Builder())
@@ -154,9 +288,10 @@ class AppUpdateManager(
 
     private suspend fun <T> executeCancellableApiCall(
         request: Request,
+        client: OkHttpClient = apiClient,
         parser: (response: Response, body: String) -> T
     ): T = suspendCancellableCoroutine { cont ->
-        val call = apiClient.newCall(request)
+        val call = client.newCall(request)
         cont.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
@@ -180,14 +315,9 @@ class AppUpdateManager(
     suspend fun checkLatestRelease(currentVersionName: String): Result<CheckOutcome> =
         withContext(Dispatchers.IO) {
             try {
-                val releaseJson = fetchLatestReleaseJson()
+                val release = fetchLatestReleaseInfo()
                     ?: return@withContext Result.success(
-                        CheckOutcome.NoReleasesYet("GitHub 仓库尚未发布任何版本包")
-                    )
-
-                val release = parseReleaseJson(releaseJson)
-                    ?: return@withContext Result.success(
-                        CheckOutcome.NoReleasesYet("最新 Release 中未找到可安装的 APK 文件")
+                        CheckOutcome.NoReleasesYet("GitHub 仓库尚未发布可安装的 APK 版本包")
                     )
 
                 val outcome = if (compareVersions(release.versionName, currentVersionName) > 0) {
@@ -203,44 +333,191 @@ class AppUpdateManager(
             }
         }
 
-    private suspend fun fetchLatestReleaseJson(): JSONObject? {
-        val latestReq = Request.Builder()
-            .url(LATEST_RELEASE_API)
-            .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "YouxinOrders-Android")
-            .build()
+    private sealed interface ApiFetchResult {
+        data class Found(val release: GitHubReleaseInfo) : ApiFetchResult
+        data object NoReleases : ApiFetchResult
+        data object RateLimited : ApiFetchResult
+        data class Failed(val error: Throwable) : ApiFetchResult
+    }
 
-        val latestObj = executeCancellableApiCall(latestReq) { resp, text ->
-            when {
-                resp.isSuccessful -> if (text.isNotBlank()) JSONObject(text) else null
-                resp.code == 403 -> throw IOException("GitHub 接口访问频次受限，请稍后再试")
-                resp.code == 404 -> null
-                else -> throw IOException("检查更新失败 (HTTP ${resp.code})")
+    private suspend fun fetchLatestReleaseInfo(): GitHubReleaseInfo? {
+        var sawRateLimit = false
+        var lastError: Throwable? = null
+
+        // Tier 1: GitHub REST API with ETag (304 Not Modified costs 0 quota) when not cooling down
+        if (System.currentTimeMillis() >= apiRateLimitedUntilMs) {
+            when (val apiResult = fetchLatestReleaseViaApi()) {
+                is ApiFetchResult.Found -> return apiResult.release
+                ApiFetchResult.NoReleases -> return null
+                ApiFetchResult.RateLimited -> sawRateLimit = true
+                is ApiFetchResult.Failed -> lastError = apiResult.error
             }
+        } else {
+            sawRateLimit = true
         }
-        if (latestObj != null) return latestObj
 
-        // Fallback to releases list (covers prereleases or newly created releases)
-        val listReq = Request.Builder()
-            .url(RELEASES_LIST_API)
-            .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "YouxinOrders-Android")
-            .build()
+        // Tier 2: GitHub public releases.atom feed (zero REST API quota, includes release notes)
+        when (val atomResult = fetchLatestReleaseViaAtom()) {
+            is ApiFetchResult.Found -> return atomResult.release
+            ApiFetchResult.NoReleases -> return null
+            ApiFetchResult.RateLimited -> sawRateLimit = true
+            is ApiFetchResult.Failed -> lastError = atomResult.error
+        }
 
-        return executeCancellableApiCall(listReq) { resp, text ->
-            if (!resp.isSuccessful) {
-                if (resp.code == 404) return@executeCancellableApiCall null
-                throw IOException("读取 GitHub 发布列表失败 (HTTP ${resp.code})")
+        // Tier 3: GitHub web /releases/latest 302 redirect (zero REST API quota)
+        when (val redirectResult = fetchLatestReleaseViaRedirect()) {
+            is ApiFetchResult.Found -> return redirectResult.release
+            ApiFetchResult.NoReleases -> return null
+            ApiFetchResult.RateLimited -> sawRateLimit = true
+            is ApiFetchResult.Failed -> lastError = redirectResult.error
+        }
+
+        if (sawRateLimit) {
+            throw IOException("GitHub 接口访问频次受限，且备用线路暂不可用，请稍后再试")
+        }
+        throw lastError ?: IOException("检查更新失败，请检查网络连接后重试")
+    }
+
+    private fun recordRateLimitCooldown(response: Response) {
+        val resetEpochSeconds = response.header("X-RateLimit-Reset")?.trim()?.toLongOrNull()
+        val now = System.currentTimeMillis()
+        apiRateLimitedUntilMs = if (resetEpochSeconds != null && resetEpochSeconds * 1000L > now) {
+            // Cap wait at 60 minutes to prevent bogus clock headers disabling REST API indefinitely
+            minOf(resetEpochSeconds * 1000L + 5_000L, now + 60L * 60L * 1000L)
+        } else {
+            now + DEFAULT_RATE_LIMIT_COOLDOWN_MS
+        }
+    }
+
+    private suspend fun fetchLatestReleaseViaApi(): ApiFetchResult {
+        return try {
+            val reqBuilder = Request.Builder()
+                .url(LATEST_RELEASE_API)
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "YouxinOrders-Android")
+            val etag = cachedLatestEtag
+            val cachedRelease = cachedLatestReleaseInfo
+            if (!etag.isNullOrBlank() && cachedRelease != null) {
+                reqBuilder.header("If-None-Match", etag)
             }
-            if (text.isBlank()) return@executeCancellableApiCall null
-            val array = JSONArray(text)
-            for (i in 0 until array.length()) {
-                val obj = array.optJSONObject(i) ?: continue
-                if (!obj.optBoolean("draft", false)) {
-                    return@executeCancellableApiCall obj
+
+            val latestOutcome = executeCancellableApiCall(reqBuilder.build()) { resp, text ->
+                when {
+                    resp.code == 304 && cachedRelease != null -> ApiFetchResult.Found(cachedRelease)
+                    resp.isSuccessful -> {
+                        val parsed = if (text.isNotBlank()) parseReleaseJson(JSONObject(text)) else null
+                        if (parsed != null) {
+                            cachedLatestEtag = resp.header("ETag")?.trim()?.takeIf { it.isNotBlank() }
+                            cachedLatestReleaseInfo = parsed
+                            ApiFetchResult.Found(parsed)
+                        } else {
+                            ApiFetchResult.NoReleases
+                        }
+                    }
+                    resp.code == 403 || resp.code == 429 -> {
+                        recordRateLimitCooldown(resp)
+                        ApiFetchResult.RateLimited
+                    }
+                    resp.code == 404 -> ApiFetchResult.NoReleases
+                    else -> ApiFetchResult.Failed(IOException("检查更新失败 (HTTP ${resp.code})"))
                 }
             }
-            null
+
+            if (latestOutcome !is ApiFetchResult.NoReleases) {
+                return latestOutcome
+            }
+
+            // Fallback to releases list (covers prereleases or newly created releases)
+            val listReq = Request.Builder()
+                .url(RELEASES_LIST_API)
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "YouxinOrders-Android")
+                .build()
+
+            executeCancellableApiCall(listReq) { resp, text ->
+                when {
+                    resp.code == 403 || resp.code == 429 -> {
+                        recordRateLimitCooldown(resp)
+                        ApiFetchResult.RateLimited
+                    }
+                    resp.code == 404 -> ApiFetchResult.NoReleases
+                    !resp.isSuccessful -> ApiFetchResult.Failed(IOException("读取 GitHub 发布列表失败 (HTTP ${resp.code})"))
+                    text.isBlank() -> ApiFetchResult.NoReleases
+                    else -> {
+                        val array = JSONArray(text)
+                        for (i in 0 until array.length()) {
+                            val obj = array.optJSONObject(i) ?: continue
+                            if (!obj.optBoolean("draft", false)) {
+                                val parsed = parseReleaseJson(obj)
+                                if (parsed != null) {
+                                    return@executeCancellableApiCall ApiFetchResult.Found(parsed)
+                                }
+                            }
+                        }
+                        ApiFetchResult.NoReleases
+                    }
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            ApiFetchResult.Failed(t)
+        }
+    }
+
+    private suspend fun fetchLatestReleaseViaAtom(): ApiFetchResult {
+        return try {
+            val req = Request.Builder()
+                .url(RELEASES_ATOM_URL)
+                .header("Accept", "application/atom+xml, application/xml, text/xml")
+                .header("User-Agent", "YouxinOrders-Android")
+                .build()
+
+            executeCancellableApiCall(req) { resp, text ->
+                when {
+                    resp.code == 403 || resp.code == 429 -> ApiFetchResult.RateLimited
+                    resp.code == 404 -> ApiFetchResult.NoReleases
+                    !resp.isSuccessful -> ApiFetchResult.Failed(IOException("读取发布订阅失败 (HTTP ${resp.code})"))
+                    else -> {
+                        val parsed = parseReleasesAtomXml(text)
+                        if (parsed != null) ApiFetchResult.Found(parsed) else ApiFetchResult.NoReleases
+                    }
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            ApiFetchResult.Failed(t)
+        }
+    }
+
+    private suspend fun fetchLatestReleaseViaRedirect(): ApiFetchResult {
+        return try {
+            val req = Request.Builder()
+                .url(LATEST_RELEASE_WEB_URL)
+                .header("User-Agent", "YouxinOrders-Android")
+                .build()
+
+            executeCancellableApiCall(req, client = noRedirectApiClient) { resp, _ ->
+                when {
+                    resp.code in listOf(301, 302, 303, 307, 308) -> {
+                        val location = resp.header("Location")
+                        val tag = extractReleaseTagFromLocation(location)
+                        if (tag != null) {
+                            ApiFetchResult.Found(buildReleaseInfoFromTag(tagName = tag))
+                        } else {
+                            ApiFetchResult.NoReleases
+                        }
+                    }
+                    resp.code == 403 || resp.code == 429 -> ApiFetchResult.RateLimited
+                    resp.code == 404 -> ApiFetchResult.NoReleases
+                    else -> ApiFetchResult.Failed(IOException("跳转检测更新失败 (HTTP ${resp.code})"))
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            ApiFetchResult.Failed(t)
         }
     }
 

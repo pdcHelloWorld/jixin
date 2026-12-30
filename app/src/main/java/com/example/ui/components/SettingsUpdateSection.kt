@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Refresh
@@ -187,7 +189,8 @@ fun VersionAndUpdateSectionContent(
     onCancelDownload: () -> Unit,
     onInstallUpdate: () -> Unit,
     onOpenUnknownSourcesSettings: () -> Unit,
-    onOpenReleasePage: (String) -> Unit
+    onOpenReleasePage: (String) -> Unit,
+    onOpenChangelog: () -> Unit = {}
 ) {
     val extColors = LocalYouxinColors.current
 
@@ -253,6 +256,47 @@ fun VersionAndUpdateSectionContent(
                 onCheckedChange = onTogglePreferMirror,
                 enabled = appUpdateState !is AppUpdateState.Downloading,
                 modifier = Modifier.testTag("settings_mirror_switch")
+            )
+        }
+    }
+
+    Spacer(modifier = Modifier.height(8.dp))
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = extColors.routeSurface,
+        border = BorderStroke(0.5.dp, extColors.cardBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onOpenChangelog)
+            .testTag("settings_open_changelog_row")
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .padding(horizontal = 12.dp)
+        ) {
+            Icon(
+                imageVector = AppIcons.Description,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(17.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = stringResource(R.string.title_changelog),
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f)
+            )
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = stringResource(R.string.action_open_changelog),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(19.dp)
             )
         }
     }

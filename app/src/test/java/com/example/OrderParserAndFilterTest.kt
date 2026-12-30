@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.data.AppUpdateManager
+import com.example.data.ChangelogParser
 import com.example.data.OrderApiClient
 import com.example.data.OrderJsonParser
 import com.example.model.AnalyticsPartyRole
@@ -11,6 +12,7 @@ import com.example.model.AnalyticsTimeRanges
 import com.example.model.AnalyticsTrendGranularity
 import com.example.model.BatchTimePreset
 import com.example.model.BatchTimeRange
+import com.example.model.MarkdownBlock
 import com.example.model.OrderItem
 import com.example.model.TimeFilterState
 import com.example.model.TimePreset
@@ -235,6 +237,53 @@ class OrderParserAndFilterTest {
         assertFalse(AppUpdateManager.isSuspiciousNonApkContentType("application/vnd.android.package-archive"))
         assertFalse(AppUpdateManager.isSuspiciousNonApkContentType("application/octet-stream"))
         assertFalse(AppUpdateManager.isSuspiciousNonApkContentType(null))
+    }
+
+    @Test
+    fun appUpdateManager_parsesAtomFeedAndRedirectTagFallback() {
+        assertEquals(
+            "v1.3.2",
+            AppUpdateManager.extractReleaseTagFromLocation(
+                "https://github.com/pdcHelloWorld/jixin/releases/tag/v1.3.2"
+            )
+        )
+        assertEquals(
+            "v1.3.2-rc1",
+            AppUpdateManager.extractReleaseTagFromLocation("/pdcHelloWorld/jixin/releases/tag/v1.3.2-rc1?ref=latest")
+        )
+        assertNull(AppUpdateManager.extractReleaseTagFromLocation("https://github.com/pdcHelloWorld/jixin/releases"))
+
+        val atomXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <entry>
+                <id>tag:github.com,2008:Repository/1/v1.3.2</id>
+                <updated>2026-12-30T09:00:00Z</updated>
+                <link rel="alternate" type="text/html" href="https://github.com/pdcHelloWorld/jixin/releases/tag/v1.3.2"/>
+                <title>邮信订单 v1.3.2</title>
+                <content type="html">&lt;ul&gt;&lt;li&gt;修复更新检测限流问题&lt;/li&gt;&lt;li&gt;A &amp;amp; B 优化&lt;/li&gt;&lt;/ul&gt;</content>
+              </entry>
+              <entry>
+                <id>tag:github.com,2008:Repository/1/v1.3.1</id>
+                <link rel="alternate" type="text/html" href="https://github.com/pdcHelloWorld/jixin/releases/tag/v1.3.1"/>
+                <title>邮信订单 v1.3.1</title>
+              </entry>
+            </feed>
+        """.trimIndent()
+
+        val parsed = AppUpdateManager.parseReleasesAtomXml(atomXml)
+        assertNotNull(parsed)
+        assertEquals("v1.3.2", parsed!!.tagName)
+        assertEquals("1.3.2", parsed.versionName)
+        assertEquals("邮信订单 v1.3.2", parsed.releaseName)
+        assertEquals("youxin-orders-v1.3.2.apk", parsed.apkName)
+        assertEquals(
+            "https://github.com/pdcHelloWorld/jixin/releases/download/v1.3.2/youxin-orders-v1.3.2.apk",
+            parsed.apkDownloadUrl
+        )
+        assertEquals("2026-12-30T09:00:00Z", parsed.publishedAt)
+        assertTrue(parsed.body.contains("修复更新检测限流问题"))
+        assertTrue(parsed.body.contains("A & B 优化"))
     }
 
     @Test
@@ -486,5 +535,147 @@ class OrderParserAndFilterTest {
         assertEquals("在线填写", orders[0].orderTypeLabel)
         assertEquals("pen", orders[1].orderType)
         assertEquals("钢笔代写", orders[1].orderTypeLabel)
+    }
+
+    @Test
+    fun changelogParser_splitsMarkdownMergesAtomDatesAndParsesBlocks() {
+        val sampleMd = """
+            # 邮信订单更新日志
+
+            ## v1.3.2
+
+            - **更新日志时间线**：支持 `Markdown` 渲染
+              - 右侧动态滑动轨道
+            > 提示：免 API 配额
+
+            ### 细节
+            ```
+            GET /releases.atom
+            ```
+
+            ## v1.3.1 - 2026-12-28
+
+            - 修复箭头偶发消失
+        """.trimIndent()
+
+        val mdReleases = ChangelogParser.parseReleaseNotesMarkdown(sampleMd)
+        assertEquals(2, mdReleases.size)
+        assertEquals("v1.3.2", mdReleases[0].tagName)
+        assertEquals("1.3.2", mdReleases[0].versionName)
+        assertEquals("2026-12-28", mdReleases[1].dateLabel)
+
+        val blocks = mdReleases[0].blocks
+        assertTrue(blocks[0] is MarkdownBlock.BulletItem)
+        assertEquals(0, (blocks[0] as MarkdownBlock.BulletItem).indentLevel)
+        assertTrue(blocks[1] is MarkdownBlock.BulletItem)
+        assertEquals(1, (blocks[1] as MarkdownBlock.BulletItem).indentLevel)
+        assertTrue(blocks[2] is MarkdownBlock.BlockQuote)
+        assertTrue(blocks[3] is MarkdownBlock.Heading)
+        assertTrue(blocks[4] is MarkdownBlock.CodeBlock)
+
+        val sampleAtom = """
+            <feed>
+              <entry>
+                <title>v1.3.2</title>
+                <link rel="alternate" href="https://github.com/pdcHelloWorld/jixin/releases/tag/v1.3.2"/>
+                <updated>2026-12-29T18:30:00Z</updated>
+                <content type="html">&lt;p&gt;Release 1.3.2&lt;/p&gt;</content>
+              </entry>
+              <entry>
+                <title>v1.3.3</title>
+                <link rel="alternate" href="https://github.com/pdcHelloWorld/jixin/releases/tag/v1.3.3"/>
+                <updated>2026-12-30T02:00:00Z</updated>
+                <content type="html">&lt;ul&gt;&lt;li&gt;&lt;strong&gt;远端新增&lt;/strong&gt;&lt;/li&gt;&lt;/ul&gt;</content>
+              </entry>
+            </feed>
+        """.trimIndent()
+
+        val atomEntries = ChangelogParser.parseReleasesAtomTimeline(sampleAtom)
+        assertEquals(2, atomEntries.size)
+        assertEquals("v1.3.3", atomEntries[0].tagName)
+        assertEquals("2026-12-30", atomEntries[0].dateLabel)
+        // 2026-12-29T18:30:00Z == 2026-12-30 02:30:00 Beijing Time
+        assertEquals("2026-12-30", atomEntries[1].dateLabel)
+
+        val merged = ChangelogParser.mergeChangelogSources(mdReleases, atomEntries)
+        assertEquals(3, merged.size)
+        assertEquals("v1.3.3", merged[0].tagName)
+        assertEquals("v1.3.2", merged[1].tagName)
+        assertEquals("2026-12-30", merged[1].dateLabel)
+        assertEquals("v1.3.1", merged[2].tagName)
+        assertEquals("2026-12-28", merged[2].dateLabel)
+    }
+
+    @Test
+    fun changelogParser_parsesFullJsonAndPaginatedHtmlTimelines() {
+        val sampleJson = """
+            [
+              {
+                "tag_name": "v1.3.1",
+                "name": "邮信订单 v1.3.1",
+                "published_at": "2026-12-28T16:20:00Z",
+                "body": "- 修复箭头",
+                "html_url": "https://github.com/pdcHelloWorld/jixin/releases/tag/v1.3.1",
+                "draft": false
+              },
+              {
+                "tag_name": "v1.1.0",
+                "name": "邮信订单 v1.1.0",
+                "published_at": "2026-12-10T04:00:00Z",
+                "body": "- 初版更新",
+                "draft": false
+              },
+              {
+                "tag_name": "v9.9.9-draft",
+                "published_at": "2026-12-30T00:00:00Z",
+                "draft": true
+              }
+            ]
+        """.trimIndent()
+
+        val jsonEntries = ChangelogParser.parseReleasesJsonTimeline(sampleJson)
+        assertEquals(2, jsonEntries.size)
+        assertEquals("v1.3.1", jsonEntries[0].tagName)
+        // 2026-12-28T16:20:00Z == 2026-12-29 00:20:00 Beijing Time
+        assertEquals("2026-12-29", jsonEntries[0].dateLabel)
+        assertEquals("v1.1.0", jsonEntries[1].tagName)
+        assertEquals("2026-12-10", jsonEntries[1].dateLabel)
+
+        val sampleReleasesHtml = """
+            <section aria-labelledby="hd-1">
+              <a href="/pdcHelloWorld/jixin/releases/tag/v1.1.3">邮信订单 v1.1.3</a>
+              <relative-time datetime="2026-12-15T09:00:00Z">Dec 15, 2026</relative-time>
+            </section>
+            <section aria-labelledby="hd-2">
+              <a href="/pdcHelloWorld/jixin/releases/tag/v1.0">邮信订单 v1.0</a>
+              <relative-time datetime="2026-12-01T08:00:00Z">Dec 1, 2026</relative-time>
+            </section>
+            <a rel="next" href="/pdcHelloWorld/jixin/releases?page=2">Next</a>
+        """.trimIndent()
+
+        val htmlEntries = ChangelogParser.parseReleasesHtmlTimeline(sampleReleasesHtml)
+        assertEquals(2, htmlEntries.size)
+        assertEquals("v1.1.3", htmlEntries[0].tagName)
+        assertEquals("2026-12-15", htmlEntries[0].dateLabel)
+        assertEquals("v1.0", htmlEntries[1].tagName)
+        assertEquals("2026-12-01", htmlEntries[1].dateLabel)
+        assertTrue(ChangelogParser.hasNextReleasesPage(sampleReleasesHtml, 1))
+        assertFalse(ChangelogParser.hasNextReleasesPage(sampleReleasesHtml, 2))
+
+        val sampleTagsHtml = """
+            <div class="Box-row">
+              <a href="/pdcHelloWorld/jixin/releases/tag/v1.2.0">v1.2.0</a>
+              <relative-time datetime="2026-12-18T12:00:00Z">Dec 18, 2026</relative-time>
+            </div>
+        """.trimIndent()
+
+        val tagEntries = ChangelogParser.parseReleasesHtmlTimeline(sampleTagsHtml)
+        assertEquals(1, tagEntries.size)
+        assertEquals("v1.2.0", tagEntries[0].tagName)
+        assertEquals("2026-12-18", tagEntries[0].dateLabel)
+
+        val combined = ChangelogParser.mergeTimelineEntries(jsonEntries, htmlEntries, tagEntries)
+        assertEquals(5, combined.size)
+        assertEquals(listOf("v1.3.1", "v1.2.0", "v1.1.3", "v1.1.0", "v1.0"), combined.map { it.tagName })
     }
 }

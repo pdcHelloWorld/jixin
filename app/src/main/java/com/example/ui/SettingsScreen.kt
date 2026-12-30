@@ -95,6 +95,7 @@ fun SettingsScreen(
     preferUpdateMirror: Boolean,
     onBack: () -> Unit,
     onOpenAnalytics: () -> Unit,
+    onOpenChangelog: () -> Unit,
     onSavePhoneTail: (String) -> Unit,
     onTogglePreferMirror: (Boolean) -> Unit,
     onCheckUpdate: () -> Unit,
@@ -210,7 +211,8 @@ fun SettingsScreen(
                                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                 context.startActivity(intent)
                             }
-                        }
+                        },
+                        onOpenChangelog = onOpenChangelog
                     )
                 }
 
