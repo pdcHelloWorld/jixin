@@ -184,8 +184,6 @@ fun OrdersScreen(
     var snapJob by remember { mutableStateOf<Job?>(null) }
     var snapToken by remember { mutableIntStateOf(0) }
     var isProgrammaticTopExpandActive by remember { mutableStateOf(false) }
-    var isProgrammaticJumpActive by remember { mutableStateOf(false) }
-    var jumpToken by remember { mutableIntStateOf(0) }
     var activeScrollJumpJob by remember { mutableStateOf<Job?>(null) }
     val maxCollapsePx = with(density) { 196.dp.toPx() }
     val contentTransition = remember { Animatable(1f) }
@@ -271,16 +269,32 @@ fun OrdersScreen(
             }
     }
 
+    fun showScrollJumpArrow(direction: ScrollJumpDirection) {
+        if (scrollJumpDirection != direction) {
+            scrollJumpDirection = direction
+        }
+        scrollJumpHideJob?.cancel()
+        scrollJumpHideJob = scope.launch {
+            delay(2600L)
+            scrollJumpDirection = ScrollJumpDirection.NONE
+        }
+    }
+
+    fun hideScrollJumpArrow() {
+        scrollJumpHideJob?.cancel()
+        scrollJumpHideJob = null
+        if (scrollJumpDirection != ScrollJumpDirection.NONE) {
+            scrollJumpDirection = ScrollJumpDirection.NONE
+        }
+    }
+
     suspend fun scrollTabToTop(tab: OrderTab, smooth: Boolean) {
         val listState = if (tab == OrderTab.PENDING_SHIPMENT) pendingListState else shippedListState
         val gridState = if (tab == OrderTab.PENDING_SHIPMENT) pendingGridState else shippedGridState
         val isActiveTab = latestSelectedTab == tab
         val useGrid = activeIsWideScreen
-        val myJumpToken = if (isActiveTab) ++jumpToken else -1
         if (isActiveTab) {
-            scrollJumpHideJob?.cancel()
-            scrollJumpDirection = ScrollJumpDirection.NONE
-            isProgrammaticJumpActive = true
+            hideScrollJumpArrow()
             // Immediately expand the full header (brand bar, KPI summary card, search & filters) alongside scrolling
             if (smooth) {
                 animateCollapseTo(0f, protectFromFling = true)
@@ -291,33 +305,35 @@ fun OrdersScreen(
                 collapseFraction = 0f
             }
         }
-        try {
-            if (useGrid) {
-                if (smooth && gridState.layoutInfo.visibleItemsInfo.isNotEmpty()) {
-                    if (gridState.firstVisibleItemIndex > 12) {
-                        gridState.scrollToItem(12, 0)
-                    }
-                    gridState.animateScrollToItem(0, 0)
+        if (useGrid) {
+            if (smooth && gridState.layoutInfo.visibleItemsInfo.isNotEmpty()) {
+                if (gridState.firstVisibleItemIndex > 12) {
+                    gridState.scrollToItem(12, 0)
                 }
-                gridState.scrollToItem(0, 0)
-                listState.scrollToItem(0, 0)
-            } else {
-                if (smooth && listState.layoutInfo.visibleItemsInfo.isNotEmpty()) {
-                    if (listState.firstVisibleItemIndex > 12) {
-                        listState.scrollToItem(12, 0)
-                    }
-                    listState.animateScrollToItem(0, 0)
-                }
-                listState.scrollToItem(0, 0)
+                gridState.animateScrollToItem(0, 0)
+            }
+            if (gridState.firstVisibleItemIndex != 0 || gridState.firstVisibleItemScrollOffset != 0) {
                 gridState.scrollToItem(0, 0)
             }
-            if (latestSelectedTab == tab && collapseFraction > 0.005f && !isProgrammaticTopExpandActive) {
-                animateCollapseTo(0f, protectFromFling = true)
+            if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+                listState.scrollToItem(0, 0)
             }
-        } finally {
-            if (isActiveTab && jumpToken == myJumpToken) {
-                isProgrammaticJumpActive = false
+        } else {
+            if (smooth && listState.layoutInfo.visibleItemsInfo.isNotEmpty()) {
+                if (listState.firstVisibleItemIndex > 12) {
+                    listState.scrollToItem(12, 0)
+                }
+                listState.animateScrollToItem(0, 0)
             }
+            if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+                listState.scrollToItem(0, 0)
+            }
+            if (gridState.firstVisibleItemIndex != 0 || gridState.firstVisibleItemScrollOffset != 0) {
+                gridState.scrollToItem(0, 0)
+            }
+        }
+        if (latestSelectedTab == tab && collapseFraction > 0.005f && !isProgrammaticTopExpandActive) {
+            animateCollapseTo(0f, protectFromFling = true)
         }
     }
 
@@ -327,45 +343,39 @@ fun OrdersScreen(
         val gridState = if (tab == OrderTab.PENDING_SHIPMENT) pendingGridState else shippedGridState
         val isActiveTab = latestSelectedTab == tab
         val useGrid = activeIsWideScreen
-        val myJumpToken = if (isActiveTab) ++jumpToken else -1
         if (isActiveTab) {
-            scrollJumpHideJob?.cancel()
-            scrollJumpDirection = ScrollJumpDirection.NONE
-            isProgrammaticJumpActive = true
+            hideScrollJumpArrow()
         }
-        try {
-            if (useGrid) {
-                if (gridState.layoutInfo.visibleItemsInfo.isNotEmpty()) {
-                    if (lastIndex - gridState.firstVisibleItemIndex > 14) {
-                        gridState.scrollToItem((lastIndex - 10).coerceAtLeast(0), 0)
-                    }
-                    gridState.animateScrollToItem(lastIndex, 0)
-                } else {
-                    gridState.scrollToItem(lastIndex, 0)
+        if (useGrid) {
+            if (gridState.layoutInfo.visibleItemsInfo.isNotEmpty()) {
+                if (lastIndex - gridState.firstVisibleItemIndex > 14) {
+                    gridState.scrollToItem((lastIndex - 10).coerceAtLeast(0), 0)
                 }
-                listState.scrollToItem(lastIndex, 0)
+                gridState.animateScrollToItem(lastIndex, 0)
             } else {
-                if (listState.layoutInfo.visibleItemsInfo.isNotEmpty()) {
-                    if (lastIndex - listState.firstVisibleItemIndex > 14) {
-                        listState.scrollToItem((lastIndex - 10).coerceAtLeast(0), 0)
-                    }
-                    listState.animateScrollToItem(lastIndex, 0)
-                } else {
-                    listState.scrollToItem(lastIndex, 0)
-                }
                 gridState.scrollToItem(lastIndex, 0)
             }
-        } finally {
-            if (isActiveTab && jumpToken == myJumpToken) {
-                isProgrammaticJumpActive = false
+            if (listState.layoutInfo.visibleItemsInfo.isNotEmpty()) {
+                listState.scrollToItem(lastIndex, 0)
+            }
+        } else {
+            if (listState.layoutInfo.visibleItemsInfo.isNotEmpty()) {
+                if (lastIndex - listState.firstVisibleItemIndex > 14) {
+                    listState.scrollToItem((lastIndex - 10).coerceAtLeast(0), 0)
+                }
+                listState.animateScrollToItem(lastIndex, 0)
+            } else {
+                listState.scrollToItem(lastIndex, 0)
+            }
+            if (gridState.layoutInfo.visibleItemsInfo.isNotEmpty()) {
+                gridState.scrollToItem(lastIndex, 0)
             }
         }
     }
 
     fun launchScrollTabToTop(tab: OrderTab) {
         activeScrollJumpJob?.cancel()
-        scrollJumpHideJob?.cancel()
-        scrollJumpDirection = ScrollJumpDirection.NONE
+        hideScrollJumpArrow()
         activeScrollJumpJob = scope.launch {
             scrollTabToTop(tab, smooth = true)
         }
@@ -373,80 +383,32 @@ fun OrdersScreen(
 
     fun launchScrollTabToBottom(tab: OrderTab, lastIndex: Int) {
         activeScrollJumpJob?.cancel()
-        scrollJumpHideJob?.cancel()
-        scrollJumpDirection = ScrollJumpDirection.NONE
+        hideScrollJumpArrow()
         activeScrollJumpJob = scope.launch {
             scrollTabToBottom(tab, lastIndex)
         }
     }
 
-    // Track scroll direction on the active tab to show top-right ↑ (newest) or bottom-right ↓ (oldest) arrow
+    // Keep jump arrows synced with list boundaries & idle timeout; real direction comes directly from NestedScrollConnection.onPostScroll
     LaunchedEffect(uiState.selectedTab, activeIsWideScreen) {
-        scrollJumpHideJob?.cancel()
-        scrollJumpDirection = ScrollJumpDirection.NONE
+        hideScrollJumpArrow()
         val tab = uiState.selectedTab
         val listState = if (tab == OrderTab.PENDING_SHIPMENT) pendingListState else shippedListState
         val gridState = if (tab == OrderTab.PENDING_SHIPMENT) pendingGridState else shippedGridState
-        var hasBaseline = false
-        var prevIndex = 0
-        var prevOffset = 0
 
         snapshotFlow {
             if (activeIsWideScreen) {
-                Triple(
-                    gridState.firstVisibleItemIndex,
-                    gridState.firstVisibleItemScrollOffset,
-                    Triple(gridState.canScrollBackward, gridState.canScrollForward, gridState.isScrollInProgress)
-                )
+                Triple(gridState.canScrollBackward, gridState.canScrollForward, gridState.isScrollInProgress)
             } else {
-                Triple(
-                    listState.firstVisibleItemIndex,
-                    listState.firstVisibleItemScrollOffset,
-                    Triple(listState.canScrollBackward, listState.canScrollForward, listState.isScrollInProgress)
-                )
+                Triple(listState.canScrollBackward, listState.canScrollForward, listState.isScrollInProgress)
             }
-        }.collect { (curIdx, curOff, flags) ->
-            val (canBack, canForward, isScrolling) = flags
-            if (!hasBaseline) {
-                hasBaseline = true
-                prevIndex = curIdx
-                prevOffset = curOff
-                return@collect
-            }
-            if (isProgrammaticJumpActive) {
-                prevIndex = curIdx
-                prevOffset = curOff
-                return@collect
-            }
-            val movingDown = curIdx > prevIndex || (curIdx == prevIndex && curOff - prevOffset > 6)
-            val movingUp = curIdx < prevIndex || (curIdx == prevIndex && prevOffset - curOff > 6)
-            prevIndex = curIdx
-            prevOffset = curOff
-
+        }.distinctUntilChanged().collect { (canBack, canForward, isScrolling) ->
             when {
-                movingDown && canForward -> {
-                    scrollJumpDirection = ScrollJumpDirection.DOWN_TO_OLDEST
-                    scrollJumpHideJob?.cancel()
-                    scrollJumpHideJob = scope.launch {
-                        delay(2600L)
-                        scrollJumpDirection = ScrollJumpDirection.NONE
-                    }
-                }
-                movingUp && canBack -> {
-                    scrollJumpDirection = ScrollJumpDirection.UP_TO_NEWEST
-                    scrollJumpHideJob?.cancel()
-                    scrollJumpHideJob = scope.launch {
-                        delay(2600L)
-                        scrollJumpDirection = ScrollJumpDirection.NONE
-                    }
-                }
                 !canBack && scrollJumpDirection == ScrollJumpDirection.UP_TO_NEWEST -> {
-                    scrollJumpHideJob?.cancel()
-                    scrollJumpDirection = ScrollJumpDirection.NONE
+                    hideScrollJumpArrow()
                 }
                 !canForward && scrollJumpDirection == ScrollJumpDirection.DOWN_TO_OLDEST -> {
-                    scrollJumpHideJob?.cancel()
-                    scrollJumpDirection = ScrollJumpDirection.NONE
+                    hideScrollJumpArrow()
                 }
                 !isScrolling && scrollJumpDirection != ScrollJumpDirection.NONE -> {
                     scrollJumpHideJob?.cancel()
@@ -546,6 +508,22 @@ fun OrdersScreen(
                 source: NestedScrollSource
             ): Offset {
                 val deltaY = available.y
+                // Detect real user drag/fling vertical list movement directly so jump arrows never miss or get stuck
+                val consumedY = consumed.y
+                if (kotlin.math.abs(consumedY) > 1.5f &&
+                    kotlin.math.abs(consumedY) > kotlin.math.abs(consumed.x) &&
+                    (source == NestedScrollSource.UserInput || activeScrollJumpJob?.isActive != true)
+                ) {
+                    val activeList = if (latestSelectedTab == OrderTab.PENDING_SHIPMENT) pendingListState else shippedListState
+                    val activeGrid = if (latestSelectedTab == OrderTab.PENDING_SHIPMENT) pendingGridState else shippedGridState
+                    val canBack = if (activeIsWideScreen) activeGrid.canScrollBackward else activeList.canScrollBackward
+                    val canForward = if (activeIsWideScreen) activeGrid.canScrollForward else activeList.canScrollForward
+                    if (consumedY < 0f && canForward) {
+                        showScrollJumpArrow(ScrollJumpDirection.DOWN_TO_OLDEST)
+                    } else if (consumedY > 0f && canBack) {
+                        showScrollJumpArrow(ScrollJumpDirection.UP_TO_NEWEST)
+                    }
+                }
                 // Dragging finger downward after reaching top of order list: expand header smoothly before pull-to-refresh
                 if (deltaY > 0f && collapseFraction > 0f) {
                     if (source == NestedScrollSource.UserInput) {
