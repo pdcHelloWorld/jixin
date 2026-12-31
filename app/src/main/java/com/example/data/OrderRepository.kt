@@ -159,6 +159,10 @@ class OrderRepository(
         return cleanTail
     }
 
+    suspend fun loadCheckBetaUpdates(): Boolean = sessionStore.loadCheckBetaUpdates()
+
+    suspend fun saveCheckBetaUpdates(enabled: Boolean) = sessionStore.saveCheckBetaUpdates(enabled)
+
     /**
      * Loads the persisted on-device snapshot for instant cold-start display and hydrates
      * the in-memory logistics map (while intentionally keeping network sync able to refresh).
@@ -881,6 +885,16 @@ class OrderRepository(
      * Caches the widest recently fetched window in memory so switching regions (全部 / 广东省 /
      * 非广东省 / 任意省份) or narrowing date presets resolves instantaneously with zero network delay.
      */
+    fun getCachedAnalyticsOrdersInRange(startMs: Long, endMs: Long): List<OrderItem>? {
+        val cached = analyticsRangeCache ?: return null
+        if (System.currentTimeMillis() - cached.fetchedAtMs > CACHE_TTL_MS) return null
+        if (startMs < cached.windowStartMs || endMs > cached.windowEndMs + 60_000L) return null
+        return cached.orders.filter { row ->
+            val created = row.createTimeMs ?: return@filter false
+            created in startMs..endMs
+        }
+    }
+
     suspend fun fetchAllStatusOrdersInRange(
         startMs: Long,
         endMs: Long,

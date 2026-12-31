@@ -2,6 +2,7 @@ package com.example.viewmodel
 
 import com.example.data.AiPreferencesStore
 import com.example.data.AiSanitizerAndQueryEngine
+import com.example.data.AnalyticsAiInsightsEngine
 import com.example.data.GeminiApiException
 import com.example.data.GeminiDirectClient
 import com.example.model.ActiveAiOrderFilter
@@ -11,6 +12,8 @@ import com.example.model.AiConnectionTestState
 import com.example.model.AiErrorKind
 import com.example.model.AiSettingsState
 import com.example.model.AiThinkingLevel
+import com.example.model.AnalyticsQaMessage
+import com.example.model.AnalyticsQaUiState
 import com.example.model.AnalyticsUiState
 import com.example.model.NlOrderQueryResult
 import com.example.model.NlOrderQueryUiState
@@ -18,12 +21,14 @@ import com.example.model.NlQueryPhase
 import com.example.model.OrderItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Coordinates Gemini 3.5 Flash-Lite settings, Keystore-backed encrypted key lifecycle,
@@ -40,6 +45,9 @@ class AiAssistantCoordinator(
     private val _briefingState = MutableStateFlow<AiBriefingState>(AiBriefingState.Idle)
     val briefingState: StateFlow<AiBriefingState> = _briefingState.asStateFlow()
 
+    private val _analyticsQaState = MutableStateFlow(AnalyticsQaUiState())
+    val analyticsQaState: StateFlow<AnalyticsQaUiState> = _analyticsQaState.asStateFlow()
+
     private val _nlQueryState = MutableStateFlow(NlOrderQueryUiState())
     val nlQueryState: StateFlow<NlOrderQueryUiState> = _nlQueryState.asStateFlow()
 
@@ -48,7 +56,9 @@ class AiAssistantCoordinator(
 
     private var testJob: Job? = null
     private var briefingJob: Job? = null
+    private var qaJob: Job? = null
     private var nlQueryJob: Job? = null
+    private var qaMessageSeq: Long = 0L
 
     fun loadInitialSettings() {
         scope.launch {
@@ -82,6 +92,7 @@ class AiAssistantCoordinator(
             if (!enabled) {
                 cancelAllAiRequests()
                 _briefingState.value = AiBriefingState.Idle
+                _analyticsQaState.value = AnalyticsQaUiState()
                 _nlQueryState.value = NlOrderQueryUiState()
                 _activeOrderFilter.value = null
             }
@@ -135,6 +146,7 @@ class AiAssistantCoordinator(
                 )
             }
             _briefingState.value = AiBriefingState.Idle
+            _analyticsQaState.value = AnalyticsQaUiState()
             _nlQueryState.value = NlOrderQueryUiState()
             _activeOrderFilter.value = null
         }
@@ -228,17 +240,28 @@ class AiAssistantCoordinator(
     }
 
     fun onAnalyticsScopeChanged(currentAnalytics: AnalyticsUiState) {
+        val latestSig = AiSanitizerAndQueryEngine.buildAnalyticsScopeSignature(currentAnalytics)
         val currentBrief = _briefingState.value
         if (currentBrief is AiBriefingState.Success) {
-            val latestSig = AiSanitizerAndQueryEngine.buildAnalyticsScopeSignature(currentAnalytics)
             val stale = latestSig != currentBrief.scopeSignature
             if (stale != currentBrief.isStale) {
                 _briefingState.value = currentBrief.copy(isStale = stale)
             }
         }
+        val currentQa = _analyticsQaState.value
+        if (currentQa.messages.isNotEmpty() && currentQa.scopeSignature.isNotEmpty()) {
+            val qaStale = latestSig != currentQa.scopeSignature
+            if (qaStale != currentQa.isStale) {
+                _analyticsQaState.value = currentQa.copy(isStale = qaStale)
+            }
+        }
     }
 
-    fun generateAnalyticsBriefing(analyticsState: AnalyticsUiState) {
+    fun generateAnalyticsBriefing(
+        analyticsState: AnalyticsUiState,
+        currentRawOrders: List<OrderItem>,
+        previousRawOrders: List<OrderItem>?
+    ) {
         val settings = _settingsState.value
         if (!settings.enabled || !settings.hasApiKey) {
             _briefingState.value = AiBriefingState.Error(
@@ -269,11 +292,19 @@ class AiAssistantCoordinator(
                 )
                 return@launch
             }
-            val prompt = AiSanitizerAndQueryEngine.buildAnalyticsBriefingPrompt(analyticsState)
+            val (snapshot, prompt) = withContext(Dispatchers.Default) {
+                val snap = AnalyticsAiInsightsEngine.buildDeepSnapshot(
+                    state = analyticsState,
+                    currentRawOrders = currentRawOrders,
+                    previousRawOrders = previousRawOrders
+                )
+                val builtPrompt = AnalyticsAiInsightsEngine.buildBriefingUserPrompt(analyticsState, snap)
+                snap to builtPrompt
+            }
             try {
                 val res = client.generateContent(
                     apiKey = apiKey,
-                    systemInstruction = AiSanitizerAndQueryEngine.ANALYTICS_SYSTEM_INSTRUCTION,
+                    systemInstruction = AnalyticsAiInsightsEngine.ANALYTICS_ATTRIBUTION_SYSTEM_INSTRUCTION,
                     userPrompt = prompt,
                     thinkingLevel = AiThinkingLevel.LOW,
                     maxOutputTokens = 1024
@@ -286,7 +317,8 @@ class AiAssistantCoordinator(
                     scopeLabel = scopeLabel,
                     generatedAtMs = System.currentTimeMillis(),
                     totalTokens = res.usage.totalTokens,
-                    isStale = false
+                    isStale = false,
+                    hasExactMomComparison = snapshot.hasExactPreviousPeriod
                 )
             } catch (e: CancellationException) {
                 if (_briefingState.value is AiBriefingState.Loading) {
@@ -302,7 +334,7 @@ class AiAssistantCoordinator(
             } catch (e: Exception) {
                 recordFailureIfDispatched(AiErrorKind.UNKNOWN, null)
                 _briefingState.value = AiBriefingState.Error(
-                    message = e.message ?: "生成经营简报失败，请稍后重试",
+                    message = e.message ?: "生成归因简报失败，请稍后重试",
                     kind = AiErrorKind.UNKNOWN
                 )
             }
@@ -320,6 +352,174 @@ class AiAssistantCoordinator(
     fun clearAnalyticsBriefing() {
         briefingJob?.cancel()
         _briefingState.value = AiBriefingState.Idle
+    }
+
+    fun updateAnalyticsQaInput(text: String) {
+        _analyticsQaState.update { it.copy(inputText = text) }
+    }
+
+    fun submitAnalyticsQa(
+        analyticsState: AnalyticsUiState,
+        currentRawOrders: List<OrderItem>,
+        previousRawOrders: List<OrderItem>?,
+        questionOverride: String? = null
+    ) {
+        val rawQuestion = (questionOverride ?: _analyticsQaState.value.inputText).trim()
+        if (rawQuestion.isEmpty()) return
+
+        val settings = _settingsState.value
+        val scopeSignature = AiSanitizerAndQueryEngine.buildAnalyticsScopeSignature(analyticsState)
+        if (!settings.enabled || !settings.hasApiKey) {
+            val msgId = ++qaMessageSeq
+            _analyticsQaState.update { state ->
+                val cleaned = state.messages.filterNot { it.isLoading }
+                state.copy(
+                    inputText = if (questionOverride == null) "" else state.inputText,
+                    messages = cleaned + AnalyticsQaMessage(
+                        id = msgId,
+                        question = rawQuestion,
+                        errorMessage = "请先在设置中启用 AI 功能并保存 API Key"
+                    ),
+                    scopeSignature = scopeSignature,
+                    isStale = false
+                )
+            }
+            return
+        }
+        if (analyticsState.summary.orderCount <= 0) {
+            val msgId = ++qaMessageSeq
+            _analyticsQaState.update { state ->
+                val cleaned = state.messages.filterNot { it.isLoading }
+                state.copy(
+                    inputText = if (questionOverride == null) "" else state.inputText,
+                    messages = cleaned + AnalyticsQaMessage(
+                        id = msgId,
+                        question = rawQuestion,
+                        errorMessage = "当前筛选范围内暂无订单数据，请调整时间或地区后再追问"
+                    ),
+                    scopeSignature = scopeSignature,
+                    isStale = false
+                )
+            }
+            return
+        }
+
+        qaJob?.cancel()
+        val msgId = ++qaMessageSeq
+        val existingHistory = _analyticsQaState.value.let { current ->
+            if (current.scopeSignature == scopeSignature) {
+                current.messages.filter { !it.isLoading && !it.answerMarkdown.isNullOrBlank() }
+            } else {
+                emptyList()
+            }
+        }
+        _analyticsQaState.update { state ->
+            val baseMessages = if (state.scopeSignature == scopeSignature) {
+                state.messages.filterNot { it.isLoading }
+            } else {
+                emptyList()
+            }
+            state.copy(
+                inputText = if (questionOverride == null) "" else state.inputText,
+                messages = baseMessages + AnalyticsQaMessage(
+                    id = msgId,
+                    question = rawQuestion,
+                    isLoading = true
+                ),
+                scopeSignature = scopeSignature,
+                isStale = false
+            )
+        }
+
+        qaJob = scope.launch {
+            val apiKey = store.readDecryptedApiKey()
+            if (apiKey.isNullOrBlank()) {
+                updateQaMessage(msgId) {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = "无法读取本地加密密钥，请前往设置重新填写 API Key"
+                    )
+                }
+                return@launch
+            }
+            val prompt = withContext(Dispatchers.Default) {
+                val snap = AnalyticsAiInsightsEngine.buildDeepSnapshot(
+                    state = analyticsState,
+                    currentRawOrders = currentRawOrders,
+                    previousRawOrders = previousRawOrders
+                )
+                AnalyticsAiInsightsEngine.buildFollowUpUserPrompt(
+                    state = analyticsState,
+                    snapshot = snap,
+                    history = existingHistory,
+                    question = rawQuestion
+                )
+            }
+            try {
+                val res = client.generateContent(
+                    apiKey = apiKey,
+                    systemInstruction = AnalyticsAiInsightsEngine.ANALYTICS_FOLLOWUP_SYSTEM_INSTRUCTION,
+                    userPrompt = prompt,
+                    thinkingLevel = AiThinkingLevel.LOW,
+                    maxOutputTokens = 768
+                )
+                val updatedStats = store.recordCall(succeeded = true, usage = res.usage)
+                _settingsState.update { it.copy(usageStats = updatedStats) }
+                updateQaMessage(msgId) {
+                    it.copy(
+                        isLoading = false,
+                        answerMarkdown = res.text,
+                        errorMessage = null,
+                        totalTokens = res.usage.totalTokens
+                    )
+                }
+            } catch (e: CancellationException) {
+                _analyticsQaState.update { state ->
+                    state.copy(messages = state.messages.filterNot { it.id == msgId && it.isLoading })
+                }
+                throw e
+            } catch (e: GeminiApiException) {
+                recordFailureIfDispatched(e.kind, e.usage)
+                updateQaMessage(msgId) {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = e.message
+                    )
+                }
+            } catch (e: Exception) {
+                recordFailureIfDispatched(AiErrorKind.UNKNOWN, null)
+                updateQaMessage(msgId) {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = e.message ?: "追问分析失败，请稍后重试"
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelAnalyticsQa() {
+        qaJob?.cancel()
+        qaJob = null
+        _analyticsQaState.update { state ->
+            state.copy(messages = state.messages.filterNot { it.isLoading })
+        }
+    }
+
+    fun clearAnalyticsQa() {
+        qaJob?.cancel()
+        qaJob = null
+        _analyticsQaState.value = AnalyticsQaUiState()
+    }
+
+    private fun updateQaMessage(id: Long, transform: (AnalyticsQaMessage) -> AnalyticsQaMessage) {
+        _analyticsQaState.update { state ->
+            state.copy(
+                messages = state.messages.map { msg ->
+                    if (msg.id == id) transform(msg) else msg
+                }
+            )
+        }
     }
 
     fun openNlQuerySheet() {
@@ -505,6 +705,7 @@ class AiAssistantCoordinator(
     private fun cancelAllAiRequests() {
         testJob?.cancel()
         briefingJob?.cancel()
+        qaJob?.cancel()
         nlQueryJob?.cancel()
     }
 }

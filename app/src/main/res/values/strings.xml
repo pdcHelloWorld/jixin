@@ -114,6 +114,8 @@
     <string name="label_phone_tail_input">手机后4位尾号</string>
     <string name="action_save_tail">保存尾号</string>
     <string name="action_check_update">检查 GitHub 新版本</string>
+    <string name="settings_update_check_beta_title">检查 Beta 版更新</string>
+    <string name="settings_update_check_beta_hint">默认关闭，开启后检测注明 beta 的测试版</string>
     <string name="title_data_analytics">数据分析</string>
     <string name="subtitle_data_analytics_entry">按地区与任意时段统计全状态订单量、总价、均价及图表对比</string>
     <string name="title_changelog">更新日志</string>
@@ -127,8 +129,12 @@
     <string name="action_ai_test_connection">测试连接</string>
     <string name="settings_ai_usage_title">本地调用统计</string>
     <string name="action_ai_reset_stats">重置统计</string>
-    <string name="title_ai_briefing">AI 经营简报与异常解读</string>
+    <string name="title_ai_briefing">AI 归因简报与追问</string>
     <string name="action_ai_generate_brief">生成简报</string>
+    <string name="title_ai_followup_qa">追问交叉分析</string>
+    <string name="placeholder_ai_followup_qa">继续追问趋势原因、复购对比或波动日期…</string>
+    <string name="action_ai_send_followup">提问</string>
+    <string name="action_ai_clear_qa">清空对话</string>
     <string name="title_ai_order_query">AI 找单与统计问答</string>
     <string name="action_ai_query_orders">AI 找单</string>
 </resources>

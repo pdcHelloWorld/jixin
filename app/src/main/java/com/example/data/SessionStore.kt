@@ -3,6 +3,7 @@ package com.example.data
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -33,6 +34,7 @@ class SessionStore(private val context: Context) {
         val PASSWORD = stringPreferencesKey("admin_password")
         val TRACKING_CHANNEL = stringPreferencesKey("tracking_channel")
         val CHINA_POST_PHONE_TAIL = stringPreferencesKey("china_post_phone_tail")
+        val CHECK_BETA_UPDATES = booleanPreferencesKey("check_beta_updates")
     }
 
     suspend fun loadSession(): StoredSession {
@@ -96,6 +98,17 @@ class SessionStore(private val context: Context) {
             prefs.remove(Keys.TOKEN)
             prefs.remove(Keys.COOKIES)
             prefs.remove(Keys.API_PREFIX)
+        }
+    }
+
+    suspend fun loadCheckBetaUpdates(): Boolean {
+        val prefs = context.sessionDataStore.data.first()
+        return prefs[Keys.CHECK_BETA_UPDATES] ?: false
+    }
+
+    suspend fun saveCheckBetaUpdates(enabled: Boolean) {
+        context.sessionDataStore.edit { prefs ->
+            prefs[Keys.CHECK_BETA_UPDATES] = enabled
         }
     }
 }

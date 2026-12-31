@@ -462,7 +462,7 @@ fun ActiveAiFilterBanner(
 }
 
 @Composable
-private fun WrappingChipRow(
+internal fun WrappingChipRow(
     horizontalSpacing: Dp,
     verticalSpacing: Dp,
     modifier: Modifier = Modifier,

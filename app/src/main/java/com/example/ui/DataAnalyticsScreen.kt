@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.AiBriefingState
 import com.example.model.AnalyticsPartyRole
+import com.example.model.AnalyticsQaUiState
 import com.example.model.AnalyticsRankSortMetric
 import com.example.model.AnalyticsRegionFilter
 import com.example.model.AnalyticsScanProgress
@@ -92,8 +93,13 @@ fun DataAnalyticsScreen(
     state: AnalyticsUiState,
     aiReady: Boolean = false,
     aiBriefingState: AiBriefingState = AiBriefingState.Idle,
+    aiQaState: AnalyticsQaUiState = AnalyticsQaUiState(),
     onGenerateAiBriefing: () -> Unit = {},
     onCancelAiBriefing: () -> Unit = {},
+    onQaInputChange: (String) -> Unit = {},
+    onQaSubmit: (String?) -> Unit = {},
+    onQaCancel: () -> Unit = {},
+    onQaClear: () -> Unit = {},
     onBack: () -> Unit,
     onEnsureLoaded: () -> Unit,
     onRefresh: () -> Unit,
@@ -306,9 +312,14 @@ fun DataAnalyticsScreen(
                         item(key = "ai_briefing") {
                             AnalyticsAiBriefingCard(
                                 briefingState = aiBriefingState,
+                                qaState = aiQaState,
                                 hasData = state.summary.orderCount > 0,
                                 onGenerate = onGenerateAiBriefing,
-                                onCancel = onCancelAiBriefing
+                                onCancel = onCancelAiBriefing,
+                                onQaInputChange = onQaInputChange,
+                                onQaSubmit = onQaSubmit,
+                                onQaCancel = onQaCancel,
+                                onQaClear = onQaClear
                             )
                         }
                     }

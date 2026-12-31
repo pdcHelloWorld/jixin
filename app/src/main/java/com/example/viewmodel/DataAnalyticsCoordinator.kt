@@ -184,6 +184,26 @@ class DataAnalyticsCoordinator(
         loadRange(refreshedRange, forceRefresh = true)
     }
 
+    fun getCurrentRawOrdersForAi(): List<OrderItem> = rawOrdersForCurrentRange
+
+    fun getPreviousPeriodRawOrdersForAi(range: AnalyticsTimeRange): List<OrderItem>? {
+        val (prevStart, prevEnd) = when (range.preset) {
+            AnalyticsTimePreset.TODAY -> {
+                val prevStart = range.startMs - DAY_MS
+                val prevEnd = (range.endMs - DAY_MS).coerceAtLeast(prevStart)
+                prevStart to prevEnd
+            }
+            AnalyticsTimePreset.YESTERDAY -> {
+                (range.startMs - DAY_MS) to (range.endMs - DAY_MS)
+            }
+            else -> {
+                val shift = range.spanMs + 1L
+                (range.startMs - shift) to (range.endMs - shift)
+            }
+        }
+        return repository.getCachedAnalyticsOrdersInRange(prevStart, prevEnd)
+    }
+
     fun resetOnAccountSwitch() {
         fetchGeneration++
         computeGeneration++

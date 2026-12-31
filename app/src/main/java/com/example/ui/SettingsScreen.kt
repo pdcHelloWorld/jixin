@@ -72,7 +72,7 @@ import com.example.model.AiSettingsState
 import com.example.model.AppUpdateState
 import com.example.model.AuthStatus
 import com.example.model.GitHubReleaseInfo
-import com.example.ui.components.AiAssistantSettingsContent
+import com.example.ui.components.AiAssistantSettingsCard
 import com.example.ui.components.SettingsAuthStatusChip
 import com.example.ui.components.SettingsSectionCard
 import com.example.ui.components.VersionAndUpdateSectionContent
@@ -95,12 +95,14 @@ fun SettingsScreen(
     trackingPhoneTail: String,
     appUpdateState: AppUpdateState,
     preferUpdateMirror: Boolean,
+    checkBetaUpdates: Boolean = false,
     aiSettingsState: AiSettingsState,
     onBack: () -> Unit,
     onOpenAnalytics: () -> Unit,
     onOpenChangelog: () -> Unit,
     onSavePhoneTail: (String) -> Unit,
     onTogglePreferMirror: (Boolean) -> Unit,
+    onToggleCheckBetaUpdates: (Boolean) -> Unit = {},
     onCheckUpdate: () -> Unit,
     onDownloadUpdate: (GitHubReleaseInfo) -> Unit,
     onCancelDownload: () -> Unit,
@@ -202,7 +204,9 @@ fun SettingsScreen(
                     VersionAndUpdateSectionContent(
                         appUpdateState = appUpdateState,
                         preferUpdateMirror = preferUpdateMirror,
+                        checkBetaUpdates = checkBetaUpdates,
                         onTogglePreferMirror = onTogglePreferMirror,
+                        onToggleCheckBetaUpdates = onToggleCheckBetaUpdates,
                         onCheckUpdate = onCheckUpdate,
                         onDownloadUpdate = onDownloadUpdate,
                         onCancelDownload = onCancelDownload,
@@ -224,23 +228,7 @@ fun SettingsScreen(
                     )
                 }
 
-                // Module 3: Gemini 3.5 Flash-Lite AI Assistant (Default OFF)
-                SettingsSectionCard(
-                    icon = AppIcons.AutoFixHigh,
-                    title = stringResource(R.string.settings_section_ai),
-                    trailingBadge = if (aiSettingsState.enabled) "已启用" else "已关闭"
-                ) {
-                    AiAssistantSettingsContent(
-                        state = aiSettingsState,
-                        onToggleEnabled = onToggleAiEnabled,
-                        onSaveApiKey = onSaveAiApiKey,
-                        onClearApiKey = onClearAiApiKey,
-                        onTestConnection = onTestAiConnection,
-                        onResetUsageStats = onResetAiUsageStats
-                    )
-                }
-
-                // Module 4: Logistics Query Phone Tail
+                // Module 3: Logistics Query Phone Tail
                 SettingsSectionCard(
                     icon = Icons.Rounded.Phone,
                     title = stringResource(R.string.settings_section_tracking_tail),
@@ -398,6 +386,16 @@ fun SettingsScreen(
                         Text(text = stringResource(R.string.action_web_login))
                     }
                 }
+
+                // Module 5 (Bottom): Collapsible Gemini 3.5 Flash-Lite AI Assistant (Default OFF)
+                AiAssistantSettingsCard(
+                    state = aiSettingsState,
+                    onToggleEnabled = onToggleAiEnabled,
+                    onSaveApiKey = onSaveAiApiKey,
+                    onClearApiKey = onClearAiApiKey,
+                    onTestConnection = onTestAiConnection,
+                    onResetUsageStats = onResetAiUsageStats
+                )
             }
         }
     }

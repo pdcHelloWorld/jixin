@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -43,6 +45,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -64,10 +67,113 @@ import com.example.ui.theme.MonoCodeFontFamily
 import com.example.util.BeijingTime
 import java.util.Locale
 
+/**
+ * Collapsible AI settings card placed at the very bottom of SettingsScreen.
+ * When disabled (default), shrinks to a single compact toggle row; when enabled, expands
+ * smoothly to reveal API key management, connectivity test, and local usage statistics.
+ */
 @Composable
-fun AiAssistantSettingsContent(
+fun AiAssistantSettingsCard(
     state: AiSettingsState,
     onToggleEnabled: (Boolean) -> Unit,
+    onSaveApiKey: (String) -> Unit,
+    onClearApiKey: () -> Unit,
+    onTestConnection: () -> Unit,
+    onResetUsageStats: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val extColors = LocalYouxinColors.current
+    val haptic = LocalHapticFeedback.current
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (state.enabled) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+            } else {
+                extColors.cardBorder
+            }
+        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("settings_ai_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = if (state.enabled) 14.dp else 10.dp)
+        ) {
+            // Single compact header row with master switch (always visible)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_ai_header_row")
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                ) {
+                    Icon(
+                        imageVector = AppIcons.AutoFixHigh,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = stringResource(R.string.settings_section_ai),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Switch(
+                    checked = state.enabled,
+                    onCheckedChange = { checked ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleEnabled(checked)
+                    },
+                    modifier = Modifier.testTag("settings_ai_enable_switch")
+                )
+            }
+
+            // Expand detailed AI configuration only when enabled
+            AnimatedVisibility(
+                visible = state.enabled,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_ai_expanded_body")
+                ) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider(color = extColors.cardBorder, thickness = 0.5.dp)
+                    Spacer(modifier = Modifier.height(10.dp))
+                    AiAssistantSettingsExpandedBody(
+                        state = state,
+                        onSaveApiKey = onSaveApiKey,
+                        onClearApiKey = onClearApiKey,
+                        onTestConnection = onTestConnection,
+                        onResetUsageStats = onResetUsageStats
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiAssistantSettingsExpandedBody(
+    state: AiSettingsState,
     onSaveApiKey: (String) -> Unit,
     onClearApiKey: () -> Unit,
     onTestConnection: () -> Unit,
@@ -81,57 +187,13 @@ fun AiAssistantSettingsContent(
     var showClearKeyDialog by remember { mutableStateOf(false) }
     var showResetStatsDialog by remember { mutableStateOf(false) }
 
-    // Master switch (default OFF)
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = if (state.enabled) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
-        } else {
-            extColors.routeSurface
-        },
-        border = BorderStroke(
-            width = 0.75.dp,
-            color = if (state.enabled) {
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-            } else {
-                extColors.cardBorder
-            }
-        ),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp)
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.settings_ai_enable_title),
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "仅直连 Google AI Studio · ${GeminiDirectClient.MODEL_ID}",
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoCodeFontFamily),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Spacer(modifier = Modifier.width(8.dp))
-            Switch(
-                checked = state.enabled,
-                onCheckedChange = { checked ->
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onToggleEnabled(checked)
-                },
-                modifier = Modifier.testTag("settings_ai_enable_switch")
-            )
-        }
-    }
+    Text(
+        text = "仅直连 Google AI Studio · ${GeminiDirectClient.MODEL_ID}",
+        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoCodeFontFamily),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+    )
 
     Spacer(modifier = Modifier.height(10.dp))
 
@@ -168,7 +230,9 @@ fun AiAssistantSettingsContent(
                 TextButton(
                     onClick = { showClearKeyDialog = true },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                    modifier = Modifier.testTag("settings_ai_clear_key_button")
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("settings_ai_clear_key_button")
                 ) {
                     Text(
                         text = stringResource(R.string.action_ai_clear_key),
@@ -391,7 +455,9 @@ fun AiAssistantSettingsContent(
                     onClick = { showResetStatsDialog = true },
                     enabled = state.usageStats.totalCalls > 0 || state.usageStats.totalTokens > 0L,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                    modifier = Modifier.testTag("settings_ai_reset_stats_button")
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("settings_ai_reset_stats_button")
                 ) {
                     Text(
                         text = stringResource(R.string.action_ai_reset_stats),

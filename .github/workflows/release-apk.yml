@@ -70,11 +70,20 @@ jobs:
             USE_CACHE_KEYSTORE="true"
           fi
 
+          IS_PRERELEASE="false"
+          MAKE_LATEST="true"
+          if echo "$TAG" | grep -iqE '(^|[^a-z])beta([^a-z]|$)'; then
+            IS_PRERELEASE="true"
+            MAKE_LATEST="false"
+          fi
+
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "make_latest=${MAKE_LATEST}" >> "$GITHUB_OUTPUT"
           echo "should_release=${SHOULD_RELEASE}" >> "$GITHUB_OUTPUT"
           echo "use_cache_keystore=${USE_CACHE_KEYSTORE}" >> "$GITHUB_OUTPUT"
-          echo "Resolved tag=${TAG}, version_name=${VERSION_NAME}, should_release=${SHOULD_RELEASE}, use_cache_keystore=${USE_CACHE_KEYSTORE}"
+          echo "Resolved tag=${TAG}, version_name=${VERSION_NAME}, is_prerelease=${IS_PRERELEASE}, make_latest=${MAKE_LATEST}, should_release=${SHOULD_RELEASE}, use_cache_keystore=${USE_CACHE_KEYSTORE}"
 
       - name: Set up JDK 17
         if: steps.meta.outputs.should_release == 'true'
@@ -227,7 +236,8 @@ jobs:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: "邮信订单 ${{ steps.meta.outputs.tag }}"
           body_path: ${{ steps.notes.outputs.notes_file }}
-          make_latest: true
+          prerelease: ${{ steps.meta.outputs.is_prerelease == 'true' }}
+          make_latest: ${{ steps.meta.outputs.make_latest }}
           files: ${{ steps.build.outputs.apk_path }}
 
       - name: Publish GitHub Release (auto-generated notes fallback)
@@ -237,5 +247,6 @@ jobs:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: "邮信订单 ${{ steps.meta.outputs.tag }}"
           generate_release_notes: true
-          make_latest: true
+          prerelease: ${{ steps.meta.outputs.is_prerelease == 'true' }}
+          make_latest: ${{ steps.meta.outputs.make_latest }}
           files: ${{ steps.build.outputs.apk_path }}

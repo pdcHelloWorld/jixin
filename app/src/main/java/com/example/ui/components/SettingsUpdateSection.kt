@@ -183,7 +183,9 @@ fun SettingsSectionCard(
 fun VersionAndUpdateSectionContent(
     appUpdateState: AppUpdateState,
     preferUpdateMirror: Boolean,
+    checkBetaUpdates: Boolean = false,
     onTogglePreferMirror: (Boolean) -> Unit,
+    onToggleCheckBetaUpdates: (Boolean) -> Unit = {},
     onCheckUpdate: () -> Unit,
     onDownloadUpdate: (GitHubReleaseInfo) -> Unit,
     onCancelDownload: () -> Unit,
@@ -256,6 +258,45 @@ fun VersionAndUpdateSectionContent(
                 onCheckedChange = onTogglePreferMirror,
                 enabled = appUpdateState !is AppUpdateState.Downloading,
                 modifier = Modifier.testTag("settings_mirror_switch")
+            )
+        }
+    }
+
+    Spacer(modifier = Modifier.height(8.dp))
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = extColors.routeSurface,
+        border = BorderStroke(0.5.dp, extColors.cardBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.settings_update_check_beta_title),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = stringResource(R.string.settings_update_check_beta_hint),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Switch(
+                checked = checkBetaUpdates,
+                onCheckedChange = onToggleCheckBetaUpdates,
+                enabled = appUpdateState !is AppUpdateState.Downloading,
+                modifier = Modifier.testTag("settings_beta_switch")
             )
         }
     }
@@ -368,8 +409,9 @@ fun VersionAndUpdateSectionContent(
                         modifier = Modifier.size(17.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
+                    val channelSuffix = if (appUpdateState.includeBeta) " · 已含 Beta" else " · 仅正式版"
                     Text(
-                        text = "已是最新版本 (${appUpdateState.latestTag})",
+                        text = "已是最新版本 (${appUpdateState.latestTag})$channelSuffix",
                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                         color = extColors.shippedText,
                         modifier = Modifier.weight(1f)
@@ -608,11 +650,33 @@ private fun ReleaseDetailsCard(release: GitHubReleaseInfo) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    text = "发现新版本 ${release.tagName}",
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.primary
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "发现新版本 ${release.tagName}",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    if (release.isBeta) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = extColors.pendingBg,
+                            border = BorderStroke(0.5.dp, extColors.pendingText.copy(alpha = 0.25f))
+                        ) {
+                            Text(
+                                text = "Beta",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = extColors.pendingText,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                }
                 if (release.apkSizeBytes > 0L) {
                     Text(
                         text = AppUpdateManager.formatBytes(release.apkSizeBytes),

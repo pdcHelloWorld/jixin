@@ -12,7 +12,8 @@ data class GitHubReleaseInfo(
     val publishedAt: String,
     val apkName: String,
     val apkDownloadUrl: String,
-    val apkSizeBytes: Long
+    val apkSizeBytes: Long,
+    val isBeta: Boolean = false
 )
 
 @Immutable
@@ -23,7 +24,8 @@ sealed interface AppUpdateState {
 
     data class UpToDate(
         val currentVersion: String,
-        val latestTag: String
+        val latestTag: String,
+        val includeBeta: Boolean = false
     ) : AppUpdateState
 
     data class Available(

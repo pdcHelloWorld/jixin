@@ -149,6 +149,7 @@ fun OrdersScreen(
     val changelogUiState by viewModel.changelogUiState.collectAsStateWithLifecycle()
     val aiSettingsState by viewModel.aiSettingsState.collectAsStateWithLifecycle()
     val aiBriefingState by viewModel.aiBriefingState.collectAsStateWithLifecycle()
+    val analyticsQaState by viewModel.analyticsQaState.collectAsStateWithLifecycle()
     val nlQueryState by viewModel.nlQueryState.collectAsStateWithLifecycle()
     val activeAiOrderFilter by viewModel.activeAiOrderFilter.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -1329,6 +1330,7 @@ fun OrdersScreen(
             trackingPhoneTail = uiState.trackingPhoneTail,
             appUpdateState = uiState.appUpdateState,
             preferUpdateMirror = uiState.preferUpdateMirror,
+            checkBetaUpdates = uiState.checkBetaUpdates,
             aiSettingsState = aiSettingsState,
             onBack = {
                 showAnalyticsScreen = false
@@ -1343,6 +1345,7 @@ fun OrdersScreen(
             },
             onSavePhoneTail = viewModel::updateTrackingPhoneTail,
             onTogglePreferMirror = viewModel::setPreferUpdateMirror,
+            onToggleCheckBetaUpdates = viewModel::setCheckBetaUpdates,
             onCheckUpdate = { viewModel.checkForAppUpdate(manual = true) },
             onDownloadUpdate = viewModel::startAppUpdateDownload,
             onCancelDownload = viewModel::cancelAppUpdateDownload,
@@ -1386,8 +1389,13 @@ fun OrdersScreen(
             state = analyticsUiState,
             aiReady = aiSettingsState.isReadyForRequests,
             aiBriefingState = aiBriefingState,
+            aiQaState = analyticsQaState,
             onGenerateAiBriefing = viewModel::generateAnalyticsAiBriefing,
             onCancelAiBriefing = viewModel::cancelAnalyticsAiBriefing,
+            onQaInputChange = viewModel::updateAnalyticsQaInput,
+            onQaSubmit = viewModel::submitAnalyticsQa,
+            onQaCancel = viewModel::cancelAnalyticsQa,
+            onQaClear = viewModel::clearAnalyticsQa,
             onBack = { showAnalyticsScreen = false },
             onEnsureLoaded = viewModel::ensureAnalyticsLoaded,
             onRefresh = viewModel::reloadAnalytics,

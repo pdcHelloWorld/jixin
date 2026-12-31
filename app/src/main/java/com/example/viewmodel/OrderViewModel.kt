@@ -19,6 +19,7 @@ import com.example.model.ActiveAiOrderFilter
 import com.example.model.AiBriefingState
 import com.example.model.AiSettingsState
 import com.example.model.AnalyticsPartyRole
+import com.example.model.AnalyticsQaUiState
 import com.example.model.AnalyticsRankSortMetric
 import com.example.model.AnalyticsRegionFilter
 import com.example.model.AnalyticsTimePreset
@@ -90,6 +91,7 @@ data class OrdersUiState(
     val trackingPhoneTail: String = TrackingSettings.DEFAULT_CHINA_POST_PHONE_TAIL,
     val appUpdateState: AppUpdateState = AppUpdateState.Idle,
     val preferUpdateMirror: Boolean = true,
+    val checkBetaUpdates: Boolean = false,
     val isShippedSelectionMode: Boolean = false,
     val selectedShippedOrderKeys: Set<String> = emptySet(),
     val shippedSelectionAnchorKey: String? = null
@@ -203,6 +205,7 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
     )
     val aiSettingsState: StateFlow<AiSettingsState> = aiCoordinator.settingsState
     val aiBriefingState: StateFlow<AiBriefingState> = aiCoordinator.briefingState
+    val analyticsQaState: StateFlow<AnalyticsQaUiState> = aiCoordinator.analyticsQaState
     val nlQueryState: StateFlow<NlOrderQueryUiState> = aiCoordinator.nlQueryState
     val activeAiOrderFilter: StateFlow<ActiveAiOrderFilter?> = aiCoordinator.activeOrderFilter
 
@@ -251,13 +254,13 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         bootstrapSessionAndLoad()
-        checkForAppUpdate(manual = false)
     }
 
     private fun bootstrapSessionAndLoad() {
         viewModelScope.launch {
             val session = repository.loadStoredSession()
             val savedPhoneTail = repository.loadTrackingPhoneTail()
+            val savedCheckBeta = repository.loadCheckBetaUpdates()
             val snapshot = repository.loadPersistedSnapshot(session.account)
             val snapshotRawByTab = snapshot?.tabs?.mapValues { it.value.orders }.orEmpty()
             val snapshotSyncByTab = snapshot?.tabs?.mapValues { it.value.fetchedAtMs }.orEmpty()
@@ -277,6 +280,7 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                     account = session.account,
                     password = session.password,
                     trackingPhoneTail = savedPhoneTail,
+                    checkBetaUpdates = savedCheckBeta,
                     authStatus = if (session.token.isNotBlank()) AuthStatus.AUTHENTICATED else AuthStatus.LOGGING_IN,
                     rawOrdersByTab = snapshotRawByTab,
                     lastSyncMsByTab = snapshotSyncByTab,
@@ -287,6 +291,8 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                     isRefreshing = hasWarmActiveTab
                 )
             }
+
+            checkForAppUpdate(manual = false)
 
             if (session.token.isNotBlank()) {
                 loadOrdersForTab(_uiState.value.selectedTab, forceRefresh = true)
@@ -536,9 +542,32 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
 
     fun resetAiUsageStats() = aiCoordinator.resetUsageStats()
 
-    fun generateAnalyticsAiBriefing() = aiCoordinator.generateAnalyticsBriefing(analyticsUiState.value)
+    fun generateAnalyticsAiBriefing() {
+        val state = analyticsUiState.value
+        aiCoordinator.generateAnalyticsBriefing(
+            analyticsState = state,
+            currentRawOrders = analyticsCoordinator.getCurrentRawOrdersForAi(),
+            previousRawOrders = analyticsCoordinator.getPreviousPeriodRawOrdersForAi(state.selectedTimeRange)
+        )
+    }
 
     fun cancelAnalyticsAiBriefing() = aiCoordinator.cancelAnalyticsBriefing()
+
+    fun updateAnalyticsQaInput(text: String) = aiCoordinator.updateAnalyticsQaInput(text)
+
+    fun submitAnalyticsQa(questionOverride: String? = null) {
+        val state = analyticsUiState.value
+        aiCoordinator.submitAnalyticsQa(
+            analyticsState = state,
+            currentRawOrders = analyticsCoordinator.getCurrentRawOrdersForAi(),
+            previousRawOrders = analyticsCoordinator.getPreviousPeriodRawOrdersForAi(state.selectedTimeRange),
+            questionOverride = questionOverride
+        )
+    }
+
+    fun cancelAnalyticsQa() = aiCoordinator.cancelAnalyticsQa()
+
+    fun clearAnalyticsQa() = aiCoordinator.clearAnalyticsQa()
 
     fun openAiOrderQuerySheet() = aiCoordinator.openNlQuerySheet()
 
@@ -958,6 +987,23 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(preferUpdateMirror = prefer) }
     }
 
+    fun setCheckBetaUpdates(enabled: Boolean) {
+        _uiState.update { state ->
+            val currentUpdate = state.appUpdateState
+            val clearedBetaUpdate = !enabled && (
+                (currentUpdate is AppUpdateState.Available && currentUpdate.release.isBeta) ||
+                    (currentUpdate is AppUpdateState.ReadyToInstall && currentUpdate.release.isBeta)
+                )
+            state.copy(
+                checkBetaUpdates = enabled,
+                appUpdateState = if (clearedBetaUpdate) AppUpdateState.Idle else currentUpdate
+            )
+        }
+        viewModelScope.launch {
+            repository.saveCheckBetaUpdates(enabled)
+        }
+    }
+
     fun ensureChangelogLoaded() {
         val current = _changelogUiState.value
         if (current.hasLoadedOnce) {
@@ -1025,8 +1071,12 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
         if (manual) {
             _uiState.update { it.copy(appUpdateState = AppUpdateState.Checking) }
         }
+        val includeBeta = _uiState.value.checkBetaUpdates
         updateCheckJob = viewModelScope.launch {
-            val result = appUpdateManager.checkLatestRelease(BuildConfig.VERSION_NAME)
+            val result = appUpdateManager.checkLatestRelease(
+                currentVersionName = BuildConfig.VERSION_NAME,
+                includeBeta = includeBeta
+            )
             result.fold(
                 onSuccess = { outcome ->
                     when (outcome) {
@@ -1039,7 +1089,8 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                                     it.copy(
                                         appUpdateState = AppUpdateState.UpToDate(
                                             currentVersion = BuildConfig.VERSION_NAME,
-                                            latestTag = outcome.latestTag
+                                            latestTag = outcome.latestTag,
+                                            includeBeta = includeBeta
                                         )
                                     )
                                 }

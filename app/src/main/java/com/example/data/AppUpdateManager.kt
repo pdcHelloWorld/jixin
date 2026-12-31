@@ -43,7 +43,7 @@ class AppUpdateManager(
         private const val LATEST_RELEASE_API =
             "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"
         private const val RELEASES_LIST_API =
-            "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases?per_page=5"
+            "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases?per_page=15"
         private const val RELEASES_ATOM_URL =
             "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases.atom"
         private const val LATEST_RELEASE_WEB_URL =
@@ -53,7 +53,9 @@ class AppUpdateManager(
 
         private val SAFE_FILE_NAME_REGEX = Regex("""[^A-Za-z0-9._-]""")
         private val TAG_IN_URL_REGEX = Regex("""/releases/tag/([^"'<>\s?#]+)""")
-        private val FIRST_ENTRY_REGEX = Regex(
+        private val BETA_KEYWORD_REGEX = Regex("""(?i)(^|[^a-z])beta([^a-z]|$)""")
+        private val PRERELEASE_TOKEN_REGEX = Regex("""[A-Za-z]+|\d+""")
+        private val ENTRY_REGEX = Regex(
             """<entry\b[^>]*>(.*?)</entry>""",
             setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
         )
@@ -82,7 +84,22 @@ class AppUpdateManager(
         )
 
         /**
-         * Compares two semantic-like version strings (e.g. "v1.0.2" vs "1.0").
+         * Returns true if a release is marked as a beta/prerelease via GitHub's prerelease flag
+         * or mentions "beta" in its tag/title (case-insensitive).
+         */
+        fun isBetaRelease(
+            tagName: String,
+            releaseName: String = "",
+            prereleaseFlag: Boolean = false
+        ): Boolean {
+            if (prereleaseFlag) return true
+            return BETA_KEYWORD_REGEX.containsMatchIn(tagName) ||
+                BETA_KEYWORD_REGEX.containsMatchIn(releaseName)
+        }
+
+        /**
+         * Compares two semantic-like version strings including prerelease beta suffixes
+         * (e.g. "1.4.3-beta.1" > "1.4.2", "1.4.2" > "1.4.2-beta.1", "1.4.2-beta.10" > "1.4.2-beta.2").
          * Returns > 0 if [remoteVersion] is newer than [localVersion].
          */
         fun compareVersions(remoteVersion: String, localVersion: String): Int {
@@ -94,7 +111,12 @@ class AppUpdateManager(
                 val l = localParts.getOrElse(i) { 0 }
                 if (r != l) return r.compareTo(l)
             }
-            return 0
+            val remotePre = extractPrerelease(remoteVersion)
+            val localPre = extractPrerelease(localVersion)
+            if (remotePre.isEmpty() && localPre.isEmpty()) return 0
+            if (remotePre.isEmpty()) return 1 // Stable > prerelease of same base version
+            if (localPre.isEmpty()) return -1 // Prerelease < stable of same base version
+            return comparePrereleaseIdentifiers(remotePre, localPre)
         }
 
         private fun parseVersionParts(raw: String): List<Int> {
@@ -108,6 +130,42 @@ class AppUpdateManager(
                     segment.takeWhile { it.isDigit() }.toIntOrNull() ?: 0
                 }
                 .ifEmpty { listOf(0) }
+        }
+
+        private fun extractPrerelease(raw: String): String {
+            val withoutMeta = raw.trim()
+                .removePrefix("v")
+                .removePrefix("V")
+                .substringBefore('+')
+            val dashIdx = withoutMeta.indexOf('-')
+            if (dashIdx >= 0) {
+                return withoutMeta.substring(dashIdx + 1).lowercase(Locale.US)
+            }
+            // Also support tags like "1.4.3beta1" without a hyphen
+            val match = BETA_KEYWORD_REGEX.find(withoutMeta) ?: return ""
+            val betaIdx = withoutMeta.indexOf("beta", startIndex = match.range.first, ignoreCase = true)
+            if (betaIdx < 0) return ""
+            return withoutMeta.substring(betaIdx).lowercase(Locale.US)
+        }
+
+        private fun comparePrereleaseIdentifiers(remote: String, local: String): Int {
+            val rTokens = PRERELEASE_TOKEN_REGEX.findAll(remote).map { it.value }.toList()
+            val lTokens = PRERELEASE_TOKEN_REGEX.findAll(local).map { it.value }.toList()
+            val maxLen = maxOf(rTokens.size, lTokens.size)
+            for (i in 0 until maxLen) {
+                val r = rTokens.getOrNull(i) ?: return -1
+                val l = lTokens.getOrNull(i) ?: return 1
+                val rNum = r.toIntOrNull()
+                val lNum = l.toIntOrNull()
+                val cmp = when {
+                    rNum != null && lNum != null -> rNum.compareTo(lNum)
+                    rNum != null -> -1
+                    lNum != null -> 1
+                    else -> r.compareTo(l)
+                }
+                if (cmp != 0) return cmp
+            }
+            return 0
         }
 
         fun formatBytes(bytes: Long): String {
@@ -163,9 +221,11 @@ class AppUpdateManager(
             tagName: String,
             releaseName: String = tagName,
             body: String = "",
-            publishedAt: String = ""
+            publishedAt: String = "",
+            prereleaseFlag: Boolean = false
         ): GitHubReleaseInfo {
             val cleanTag = tagName.trim()
+            val cleanName = releaseName.trim().ifBlank { cleanTag }
             val versionName = cleanTag.removePrefix("v").removePrefix("V").ifBlank { "0.0.0" }
             val apkName = "youxin-orders-$cleanTag.apk"
             val htmlUrl = "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases/tag/$cleanTag"
@@ -174,13 +234,14 @@ class AppUpdateManager(
             return GitHubReleaseInfo(
                 tagName = cleanTag.ifBlank { "v$versionName" },
                 versionName = versionName,
-                releaseName = releaseName.trim().ifBlank { cleanTag },
+                releaseName = cleanName,
                 body = body.trim(),
                 htmlUrl = htmlUrl,
                 publishedAt = publishedAt.trim(),
                 apkName = apkName,
                 apkDownloadUrl = downloadUrl,
-                apkSizeBytes = 0L
+                apkSizeBytes = 0L,
+                isBeta = isBetaRelease(cleanTag, cleanName, prereleaseFlag)
             )
         }
 
@@ -214,23 +275,43 @@ class AppUpdateManager(
         }
 
         /**
+         * Parses all release entries from GitHub's public `releases.atom` feed (zero REST API quota).
+         */
+        internal fun parseReleasesAtomEntries(xml: String): List<GitHubReleaseInfo> {
+            if (xml.isBlank()) return emptyList()
+            val results = ArrayList<GitHubReleaseInfo>()
+            ENTRY_REGEX.findAll(xml).forEach { match ->
+                val entry = match.groupValues.getOrNull(1) ?: return@forEach
+                val tagName = extractReleaseTagFromLocation(entry) ?: return@forEach
+                val rawTitle = TITLE_TAG_REGEX.find(entry)?.groupValues?.getOrNull(1).orEmpty()
+                val title = unescapeHtmlEntities(rawTitle).trim().ifBlank { tagName }
+                val updatedAt = UPDATED_TAG_REGEX.find(entry)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                val rawContent = CONTENT_TAG_REGEX.find(entry)?.groupValues?.getOrNull(1).orEmpty()
+                val body = htmlContentToPlainText(rawContent)
+                results.add(
+                    buildReleaseInfoFromTag(
+                        tagName = tagName,
+                        releaseName = title,
+                        body = body,
+                        publishedAt = updatedAt
+                    )
+                )
+            }
+            return results
+        }
+
+        /**
          * Parses the newest release entry from GitHub's public `releases.atom` feed (zero REST API quota).
          */
-        internal fun parseReleasesAtomXml(xml: String): GitHubReleaseInfo? {
-            if (xml.isBlank()) return null
-            val entry = FIRST_ENTRY_REGEX.find(xml)?.groupValues?.getOrNull(1) ?: return null
-            val tagName = extractReleaseTagFromLocation(entry) ?: return null
-            val rawTitle = TITLE_TAG_REGEX.find(entry)?.groupValues?.getOrNull(1).orEmpty()
-            val title = unescapeHtmlEntities(rawTitle).trim().ifBlank { tagName }
-            val updatedAt = UPDATED_TAG_REGEX.find(entry)?.groupValues?.getOrNull(1)?.trim().orEmpty()
-            val rawContent = CONTENT_TAG_REGEX.find(entry)?.groupValues?.getOrNull(1).orEmpty()
-            val body = htmlContentToPlainText(rawContent)
-            return buildReleaseInfoFromTag(
-                tagName = tagName,
-                releaseName = title,
-                body = body,
-                publishedAt = updatedAt
-            )
+        internal fun parseReleasesAtomXml(xml: String): GitHubReleaseInfo? =
+            parseReleasesAtomEntries(xml).firstOrNull()
+
+        internal fun selectBestCandidate(
+            releases: List<GitHubReleaseInfo>,
+            includeBeta: Boolean
+        ): GitHubReleaseInfo? {
+            val filtered = if (includeBeta) releases else releases.filterNot { it.isBeta }
+            return filtered.maxWithOrNull { a, b -> compareVersions(a.versionName, b.versionName) }
         }
     }
 
@@ -312,12 +393,21 @@ class AppUpdateManager(
         })
     }
 
-    suspend fun checkLatestRelease(currentVersionName: String): Result<CheckOutcome> =
+    suspend fun checkLatestRelease(
+        currentVersionName: String,
+        includeBeta: Boolean = false
+    ): Result<CheckOutcome> =
         withContext(Dispatchers.IO) {
             try {
-                val release = fetchLatestReleaseInfo()
+                val release = fetchLatestReleaseInfo(includeBeta = includeBeta)
                     ?: return@withContext Result.success(
-                        CheckOutcome.NoReleasesYet("GitHub 仓库尚未发布可安装的 APK 版本包")
+                        CheckOutcome.NoReleasesYet(
+                            if (includeBeta) {
+                                "GitHub 仓库尚未发布可安装的 APK 版本包"
+                            } else {
+                                "GitHub 仓库尚未发布正式版 APK（可在上方开启「检查 Beta 版更新」）"
+                            }
+                        )
                     )
 
                 val outcome = if (compareVersions(release.versionName, currentVersionName) > 0) {
@@ -340,13 +430,13 @@ class AppUpdateManager(
         data class Failed(val error: Throwable) : ApiFetchResult
     }
 
-    private suspend fun fetchLatestReleaseInfo(): GitHubReleaseInfo? {
+    private suspend fun fetchLatestReleaseInfo(includeBeta: Boolean): GitHubReleaseInfo? {
         var sawRateLimit = false
         var lastError: Throwable? = null
 
         // Tier 1: GitHub REST API with ETag (304 Not Modified costs 0 quota) when not cooling down
         if (System.currentTimeMillis() >= apiRateLimitedUntilMs) {
-            when (val apiResult = fetchLatestReleaseViaApi()) {
+            when (val apiResult = fetchLatestReleaseViaApi(includeBeta = includeBeta)) {
                 is ApiFetchResult.Found -> return apiResult.release
                 ApiFetchResult.NoReleases -> return null
                 ApiFetchResult.RateLimited -> sawRateLimit = true
@@ -357,15 +447,15 @@ class AppUpdateManager(
         }
 
         // Tier 2: GitHub public releases.atom feed (zero REST API quota, includes release notes)
-        when (val atomResult = fetchLatestReleaseViaAtom()) {
+        when (val atomResult = fetchLatestReleaseViaAtom(includeBeta = includeBeta)) {
             is ApiFetchResult.Found -> return atomResult.release
             ApiFetchResult.NoReleases -> return null
             ApiFetchResult.RateLimited -> sawRateLimit = true
             is ApiFetchResult.Failed -> lastError = atomResult.error
         }
 
-        // Tier 3: GitHub web /releases/latest 302 redirect (zero REST API quota)
-        when (val redirectResult = fetchLatestReleaseViaRedirect()) {
+        // Tier 3: GitHub web /releases/latest 302 redirect (zero REST API quota, stable-only)
+        when (val redirectResult = fetchLatestReleaseViaRedirect(includeBeta = includeBeta)) {
             is ApiFetchResult.Found -> return redirectResult.release
             ApiFetchResult.NoReleases -> return null
             ApiFetchResult.RateLimited -> sawRateLimit = true
@@ -389,45 +479,51 @@ class AppUpdateManager(
         }
     }
 
-    private suspend fun fetchLatestReleaseViaApi(): ApiFetchResult {
+    private suspend fun fetchLatestReleaseViaApi(includeBeta: Boolean): ApiFetchResult {
         return try {
-            val reqBuilder = Request.Builder()
-                .url(LATEST_RELEASE_API)
-                .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "YouxinOrders-Android")
-            val etag = cachedLatestEtag
-            val cachedRelease = cachedLatestReleaseInfo
-            if (!etag.isNullOrBlank() && cachedRelease != null) {
-                reqBuilder.header("If-None-Match", etag)
-            }
+            // When checking stable-only, try /releases/latest first (ETag 304 saves quota)
+            if (!includeBeta) {
+                val reqBuilder = Request.Builder()
+                    .url(LATEST_RELEASE_API)
+                    .header("Accept", "application/vnd.github+json")
+                    .header("User-Agent", "YouxinOrders-Android")
+                val etag = cachedLatestEtag
+                val cachedRelease = cachedLatestReleaseInfo
+                if (!etag.isNullOrBlank() && cachedRelease != null) {
+                    reqBuilder.header("If-None-Match", etag)
+                }
 
-            val latestOutcome = executeCancellableApiCall(reqBuilder.build()) { resp, text ->
-                when {
-                    resp.code == 304 && cachedRelease != null -> ApiFetchResult.Found(cachedRelease)
-                    resp.isSuccessful -> {
-                        val parsed = if (text.isNotBlank()) parseReleaseJson(JSONObject(text)) else null
-                        if (parsed != null) {
-                            cachedLatestEtag = resp.header("ETag")?.trim()?.takeIf { it.isNotBlank() }
-                            cachedLatestReleaseInfo = parsed
-                            ApiFetchResult.Found(parsed)
-                        } else {
-                            ApiFetchResult.NoReleases
+                val latestOutcome = executeCancellableApiCall(reqBuilder.build()) { resp, text ->
+                    when {
+                        resp.code == 304 && cachedRelease != null -> {
+                            if (!cachedRelease.isBeta) ApiFetchResult.Found(cachedRelease) else ApiFetchResult.NoReleases
                         }
+                        resp.isSuccessful -> {
+                            val parsed = if (text.isNotBlank()) parseReleaseJson(JSONObject(text)) else null
+                            if (parsed != null) {
+                                cachedLatestEtag = resp.header("ETag")?.trim()?.takeIf { it.isNotBlank() }
+                                cachedLatestReleaseInfo = parsed
+                                if (!parsed.isBeta) ApiFetchResult.Found(parsed) else ApiFetchResult.NoReleases
+                            } else {
+                                ApiFetchResult.NoReleases
+                            }
+                        }
+                        resp.code == 403 || resp.code == 429 -> {
+                            recordRateLimitCooldown(resp)
+                            ApiFetchResult.RateLimited
+                        }
+                        resp.code == 404 -> ApiFetchResult.NoReleases
+                        else -> ApiFetchResult.Failed(IOException("检查更新失败 (HTTP ${resp.code})"))
                     }
-                    resp.code == 403 || resp.code == 429 -> {
-                        recordRateLimitCooldown(resp)
-                        ApiFetchResult.RateLimited
-                    }
-                    resp.code == 404 -> ApiFetchResult.NoReleases
-                    else -> ApiFetchResult.Failed(IOException("检查更新失败 (HTTP ${resp.code})"))
+                }
+
+                if (latestOutcome !is ApiFetchResult.NoReleases) {
+                    return latestOutcome
                 }
             }
 
-            if (latestOutcome !is ApiFetchResult.NoReleases) {
-                return latestOutcome
-            }
-
-            // Fallback to releases list (covers prereleases or newly created releases)
+            // Query releases list: covers beta prereleases when includeBeta=true,
+            // and skips any release labeled beta when includeBeta=false.
             val listReq = Request.Builder()
                 .url(RELEASES_LIST_API)
                 .header("Accept", "application/vnd.github+json")
@@ -445,16 +541,15 @@ class AppUpdateManager(
                     text.isBlank() -> ApiFetchResult.NoReleases
                     else -> {
                         val array = JSONArray(text)
+                        val candidates = ArrayList<GitHubReleaseInfo>()
                         for (i in 0 until array.length()) {
                             val obj = array.optJSONObject(i) ?: continue
-                            if (!obj.optBoolean("draft", false)) {
-                                val parsed = parseReleaseJson(obj)
-                                if (parsed != null) {
-                                    return@executeCancellableApiCall ApiFetchResult.Found(parsed)
-                                }
-                            }
+                            if (obj.optBoolean("draft", false)) continue
+                            val parsed = parseReleaseJson(obj) ?: continue
+                            candidates.add(parsed)
                         }
-                        ApiFetchResult.NoReleases
+                        val best = selectBestCandidate(candidates, includeBeta = includeBeta)
+                        if (best != null) ApiFetchResult.Found(best) else ApiFetchResult.NoReleases
                     }
                 }
             }
@@ -465,7 +560,7 @@ class AppUpdateManager(
         }
     }
 
-    private suspend fun fetchLatestReleaseViaAtom(): ApiFetchResult {
+    private suspend fun fetchLatestReleaseViaAtom(includeBeta: Boolean): ApiFetchResult {
         return try {
             val req = Request.Builder()
                 .url(RELEASES_ATOM_URL)
@@ -479,8 +574,9 @@ class AppUpdateManager(
                     resp.code == 404 -> ApiFetchResult.NoReleases
                     !resp.isSuccessful -> ApiFetchResult.Failed(IOException("读取发布订阅失败 (HTTP ${resp.code})"))
                     else -> {
-                        val parsed = parseReleasesAtomXml(text)
-                        if (parsed != null) ApiFetchResult.Found(parsed) else ApiFetchResult.NoReleases
+                        val entries = parseReleasesAtomEntries(text)
+                        val best = selectBestCandidate(entries, includeBeta = includeBeta)
+                        if (best != null) ApiFetchResult.Found(best) else ApiFetchResult.NoReleases
                     }
                 }
             }
@@ -491,7 +587,7 @@ class AppUpdateManager(
         }
     }
 
-    private suspend fun fetchLatestReleaseViaRedirect(): ApiFetchResult {
+    private suspend fun fetchLatestReleaseViaRedirect(includeBeta: Boolean): ApiFetchResult {
         return try {
             val req = Request.Builder()
                 .url(LATEST_RELEASE_WEB_URL)
@@ -504,7 +600,12 @@ class AppUpdateManager(
                         val location = resp.header("Location")
                         val tag = extractReleaseTagFromLocation(location)
                         if (tag != null) {
-                            ApiFetchResult.Found(buildReleaseInfoFromTag(tagName = tag))
+                            val info = buildReleaseInfoFromTag(tagName = tag)
+                            if (!includeBeta && info.isBeta) {
+                                ApiFetchResult.NoReleases
+                            } else {
+                                ApiFetchResult.Found(info)
+                            }
                         } else {
                             ApiFetchResult.NoReleases
                         }
@@ -528,6 +629,7 @@ class AppUpdateManager(
         val body = obj.optString("body", "").trim()
         val htmlUrl = obj.optString("html_url", "").trim().ifBlank { GITHUB_RELEASES_PAGE_URL }
         val publishedAt = obj.optString("published_at", "").trim()
+        val prereleaseFlag = obj.optBoolean("prerelease", false)
 
         val assets = obj.optJSONArray("assets") ?: JSONArray()
         var bestApk: JSONObject? = null
@@ -556,7 +658,8 @@ class AppUpdateManager(
             publishedAt = publishedAt,
             apkName = apkObj.optString("name", "update.apk").trim(),
             apkDownloadUrl = downloadUrl,
-            apkSizeBytes = apkObj.optLong("size", 0L).coerceAtLeast(0L)
+            apkSizeBytes = apkObj.optLong("size", 0L).coerceAtLeast(0L),
+            isBeta = isBetaRelease(tagName, releaseName, prereleaseFlag)
         )
     }
 

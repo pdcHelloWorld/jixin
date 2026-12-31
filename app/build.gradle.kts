@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.youxinorders.gdqmvp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 21
-    versionName = "1.4.1"
+    versionCode = 22
+    versionName = "1.4.2"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

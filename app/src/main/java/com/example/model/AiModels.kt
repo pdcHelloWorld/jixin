@@ -78,12 +78,34 @@ sealed interface AiBriefingState {
         val scopeLabel: String,
         val generatedAtMs: Long,
         val totalTokens: Int,
-        val isStale: Boolean = false
+        val isStale: Boolean = false,
+        val hasExactMomComparison: Boolean = false
     ) : AiBriefingState
     data class Error(
         val message: String,
         val kind: AiErrorKind
     ) : AiBriefingState
+}
+
+@Immutable
+data class AnalyticsQaMessage(
+    val id: Long,
+    val question: String,
+    val answerMarkdown: String? = null,
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null,
+    val totalTokens: Int = 0
+)
+
+@Immutable
+data class AnalyticsQaUiState(
+    val inputText: String = "",
+    val messages: List<AnalyticsQaMessage> = emptyList(),
+    val scopeSignature: String = "",
+    val isStale: Boolean = false
+) {
+    val isAsking: Boolean
+        get() = messages.any { it.isLoading }
 }
 
 enum class NlOrderSortBy(val apiValue: String, val label: String) {
