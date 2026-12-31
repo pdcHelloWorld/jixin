@@ -4,14 +4,20 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
+import com.example.data.AiPreferencesStore
+import com.example.data.AiSanitizerAndQueryEngine
 import com.example.data.AppUpdateManager
 import com.example.data.AuthExpiredException
 import com.example.data.ChangelogRepository
+import com.example.data.GeminiDirectClient
 import com.example.data.OrderApiClient
 import com.example.data.OrderJsonParser
 import com.example.data.OrderRepository
 import com.example.data.OrderSnapshotCache
 import com.example.data.SessionStore
+import com.example.model.ActiveAiOrderFilter
+import com.example.model.AiBriefingState
+import com.example.model.AiSettingsState
 import com.example.model.AnalyticsPartyRole
 import com.example.model.AnalyticsRankSortMetric
 import com.example.model.AnalyticsRegionFilter
@@ -20,6 +26,8 @@ import com.example.model.AnalyticsTrendMetric
 import com.example.model.AnalyticsUiState
 import com.example.model.AnchorOrderCandidate
 import com.example.model.AppUpdateState
+import com.example.model.NlOrderQueryResult
+import com.example.model.NlOrderQueryUiState
 import com.example.model.AuthStatus
 import com.example.model.BatchQueryOutcome
 import com.example.model.BatchTimePreset
@@ -188,6 +196,16 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
     private val _changelogUiState = MutableStateFlow(ChangelogUiState())
     val changelogUiState: StateFlow<ChangelogUiState> = _changelogUiState.asStateFlow()
 
+    private val aiCoordinator = AiAssistantCoordinator(
+        store = AiPreferencesStore(application.applicationContext),
+        client = GeminiDirectClient(apiClient.baseClient),
+        scope = viewModelScope
+    )
+    val aiSettingsState: StateFlow<AiSettingsState> = aiCoordinator.settingsState
+    val aiBriefingState: StateFlow<AiBriefingState> = aiCoordinator.briefingState
+    val nlQueryState: StateFlow<NlOrderQueryUiState> = aiCoordinator.nlQueryState
+    val activeAiOrderFilter: StateFlow<ActiveAiOrderFilter?> = aiCoordinator.activeOrderFilter
+
     private var activeFetchJob: Job? = null
     private var activeFetchGeneration: Long = 0L
     private var loginJob: Job? = null
@@ -207,6 +225,31 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
     private val trackingLikeRegex = Regex("""[A-Za-z0-9]{3,}""")
 
     init {
+        aiCoordinator.loadInitialSettings()
+        viewModelScope.launch {
+            analyticsUiState.collect { state ->
+                aiCoordinator.onAnalyticsScopeChanged(state)
+            }
+        }
+        viewModelScope.launch {
+            aiCoordinator.activeOrderFilter.collect { aiFilter ->
+                _uiState.update { state ->
+                    val raw = state.rawOrdersByTab[state.selectedTab].orEmpty()
+                    val filtered = applyFilters(
+                        orders = raw,
+                        provinceScope = state.selectedProvinceScope,
+                        timeFilter = state.activeTimeFilter,
+                        searchQuery = state.searchQuery,
+                        resolvedLogistics = state.resolvedLogisticsByOrderId,
+                        aiOrderFilter = aiFilter
+                    )
+                    state.copy(
+                        filteredOrders = filtered,
+                        totalFilteredAmount = filtered.sumOf { it.price }
+                    )
+                }
+            }
+        }
         bootstrapSessionAndLoad()
         checkForAppUpdate(manual = false)
     }
@@ -482,6 +525,45 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectAnalyticsPartySortMetric(metric: AnalyticsRankSortMetric) =
         analyticsCoordinator.selectPartySortMetric(metric)
+
+    fun setAiEnabled(enabled: Boolean) = aiCoordinator.setAiEnabled(enabled)
+
+    fun saveAiApiKey(rawKey: String) = aiCoordinator.saveApiKey(rawKey)
+
+    fun clearAiApiKey() = aiCoordinator.clearApiKey()
+
+    fun testAiConnection() = aiCoordinator.testConnection()
+
+    fun resetAiUsageStats() = aiCoordinator.resetUsageStats()
+
+    fun generateAnalyticsAiBriefing() = aiCoordinator.generateAnalyticsBriefing(analyticsUiState.value)
+
+    fun cancelAnalyticsAiBriefing() = aiCoordinator.cancelAnalyticsBriefing()
+
+    fun openAiOrderQuerySheet() = aiCoordinator.openNlQuerySheet()
+
+    fun dismissAiOrderQuerySheet() = aiCoordinator.dismissNlQuerySheet()
+
+    fun updateAiOrderQueryText(text: String) = aiCoordinator.updateNlQueryText(text)
+
+    fun submitAiOrderQuery(queryOverride: String? = null) {
+        val state = _uiState.value
+        val tabLabel = if (state.selectedTab == OrderTab.PENDING_SHIPMENT) "待发货" else "近两天已发货"
+        val scopeLabel = if (state.selectedProvinceScope == ProvinceScope.GUANGDONG) "广东和广西" else "非广东和广西"
+        val loadedOrders = state.rawOrdersByTab[state.selectedTab].orEmpty()
+        aiCoordinator.submitNlOrderQuery(
+            queryOverride = queryOverride,
+            loadedOrders = loadedOrders,
+            currentTabLabel = tabLabel,
+            currentScopeLabel = scopeLabel
+        )
+    }
+
+    fun cancelAiOrderQuery() = aiCoordinator.cancelNlOrderQuery()
+
+    fun applyAiOrderFilterFromResult(result: NlOrderQueryResult) = aiCoordinator.applyFilterFromResult(result)
+
+    fun clearActiveAiOrderFilter() = aiCoordinator.clearActiveOrderFilter()
 
     fun onSilentEngineProgress(nonce: Int, message: String) {
         val active = _uiState.value.activeSilentEngineRequest ?: return
@@ -1824,13 +1906,15 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
         provinceScope: ProvinceScope,
         timeFilter: TimeFilterState,
         searchQuery: String,
-        resolvedLogistics: Map<String, List<String>>
+        resolvedLogistics: Map<String, List<String>>,
+        aiOrderFilter: ActiveAiOrderFilter? = aiCoordinator.activeOrderFilter.value
     ): List<OrderItem> = filterOrders(
         orders = orders,
         provinceScope = provinceScope,
         timeFilter = timeFilter,
         searchQuery = searchQuery,
-        resolvedLogistics = resolvedLogistics
+        resolvedLogistics = resolvedLogistics,
+        aiOrderFilter = aiOrderFilter
     )
 
     companion object {
@@ -1841,16 +1925,37 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
             provinceScope: ProvinceScope,
             timeFilter: TimeFilterState,
             searchQuery: String,
-            resolvedLogistics: Map<String, List<String>>
+            resolvedLogistics: Map<String, List<String>>,
+            aiOrderFilter: ActiveAiOrderFilter? = null
         ): List<OrderItem> {
-            val provinceFiltered = orders.filter {
-                OrderJsonParser.matchesProvinceScope(it.province, provinceScope)
+            val baseOrders = if (aiOrderFilter != null) {
+                val preFiltered = if (aiOrderFilter.intent.provinceScope == com.example.model.NlProvinceScopeIntent.KEEP) {
+                    val provFiltered = orders.filter {
+                        OrderJsonParser.matchesProvinceScope(it.province, provinceScope)
+                    }
+                    if (aiOrderFilter.intent.dateRange == com.example.model.NlDateRangeIntent.NONE) {
+                        TimeFilterUtils.applyTimeFilter(provFiltered, timeFilter)
+                    } else {
+                        provFiltered
+                    }
+                } else {
+                    orders
+                }
+                AiSanitizerAndQueryEngine.applyIntentLocally(
+                    orders = preFiltered,
+                    intent = aiOrderFilter.intent
+                )
+            } else {
+                val provinceFiltered = orders.filter {
+                    OrderJsonParser.matchesProvinceScope(it.province, provinceScope)
+                }
+                TimeFilterUtils.applyTimeFilter(provinceFiltered, timeFilter)
             }
-            val timeFiltered = TimeFilterUtils.applyTimeFilter(provinceFiltered, timeFilter)
-            val q = searchQuery.trim()
-            if (q.isEmpty()) return timeFiltered
 
-            return timeFiltered.filter { order ->
+            val q = searchQuery.trim()
+            if (q.isEmpty()) return baseOrders
+
+            return baseOrders.filter { order ->
                 order.senderName.contains(q, ignoreCase = true) ||
                     order.receiverName.contains(q, ignoreCase = true) ||
                     order.listLogisticsNumbers.any { it.contains(q, ignoreCase = true) } ||

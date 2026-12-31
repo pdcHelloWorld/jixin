@@ -118,4 +118,17 @@
     <string name="subtitle_data_analytics_entry">按地区与任意时段统计全状态订单量、总价、均价及图表对比</string>
     <string name="title_changelog">更新日志</string>
     <string name="action_open_changelog">查看更新日志</string>
+    <string name="settings_section_ai">AI 智能助手</string>
+    <string name="settings_ai_enable_title">启用 Gemini 3.5 Flash-Lite 助手</string>
+    <string name="label_ai_api_key_input">Google AI Studio API Key</string>
+    <string name="settings_ai_privacy_hint">密钥经 Android Keystore 加密仅存本机；请求前自动隐去手机号与详细地址，仅直连谷歌官方站点。</string>
+    <string name="action_ai_save_key">保存密钥</string>
+    <string name="action_ai_clear_key">清除密钥</string>
+    <string name="action_ai_test_connection">测试连接</string>
+    <string name="settings_ai_usage_title">本地调用统计</string>
+    <string name="action_ai_reset_stats">重置统计</string>
+    <string name="title_ai_briefing">AI 经营简报与异常解读</string>
+    <string name="action_ai_generate_brief">生成简报</string>
+    <string name="title_ai_order_query">AI 找单与统计问答</string>
+    <string name="action_ai_query_orders">AI 找单</string>
 </resources>

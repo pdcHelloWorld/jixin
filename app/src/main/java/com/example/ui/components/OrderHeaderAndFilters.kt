@@ -153,7 +153,9 @@ fun CollapsibleOrdersHeader(
     onRefreshClick: () -> Unit,
     onAccountClick: () -> Unit,
     modifier: Modifier = Modifier,
-    refreshEnabled: Boolean = true
+    refreshEnabled: Boolean = true,
+    showAiQueryButton: Boolean = false,
+    onAiQueryClick: () -> Unit = {}
 ) {
     val extColors = LocalYouxinColors.current
     val haptic = LocalHapticFeedback.current
@@ -578,6 +580,8 @@ fun CollapsibleOrdersHeader(
                     focusRequester = searchFocusRequester,
                     onQueryChange = onSearchQueryChange,
                     onClear = onClearSearch,
+                    showAiQueryButton = showAiQueryButton,
+                    onAiQueryClick = onAiQueryClick,
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
 
@@ -965,6 +969,8 @@ private fun OrderSearchBar(
     focusRequester: FocusRequester,
     onQueryChange: (String) -> Unit,
     onClear: () -> Unit,
+    showAiQueryButton: Boolean = false,
+    onAiQueryClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val extColors = LocalYouxinColors.current
@@ -1054,6 +1060,23 @@ private fun OrderSearchBar(
                             contentDescription = stringResource(R.string.action_clear_search),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                if (showAiQueryButton) {
+                    IconButton(
+                        onClick = {
+                            focusManager.clearFocus()
+                            onAiQueryClick()
+                        },
+                        modifier = Modifier.testTag("open_ai_order_query_button")
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.AutoFixHigh,
+                            contentDescription = stringResource(R.string.action_ai_query_orders),
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(19.dp)
                         )
                     }
                 }

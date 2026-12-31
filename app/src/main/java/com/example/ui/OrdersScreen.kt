@@ -112,6 +112,8 @@ import com.example.model.OrderItem
 import com.example.model.OrderTab
 import com.example.model.ProvinceScope
 import com.example.model.TimeFilterState
+import com.example.ui.components.ActiveAiFilterBanner
+import com.example.ui.components.AiOrderQueryBottomSheet
 import com.example.ui.components.BatchSelectionBottomBar
 import com.example.ui.components.CollapsibleOrdersHeader
 import com.example.ui.components.CustomTimeRangeSheet
@@ -145,6 +147,10 @@ fun OrdersScreen(
     val batchUiState by viewModel.batchUiState.collectAsStateWithLifecycle()
     val analyticsUiState by viewModel.analyticsUiState.collectAsStateWithLifecycle()
     val changelogUiState by viewModel.changelogUiState.collectAsStateWithLifecycle()
+    val aiSettingsState by viewModel.aiSettingsState.collectAsStateWithLifecycle()
+    val aiBriefingState by viewModel.aiBriefingState.collectAsStateWithLifecycle()
+    val nlQueryState by viewModel.nlQueryState.collectAsStateWithLifecycle()
+    val activeAiOrderFilter by viewModel.activeAiOrderFilter.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -652,8 +658,19 @@ fun OrdersScreen(
                         }
                     },
                     onAccountClick = viewModel::openAccountSheet,
-                    refreshEnabled = !uiState.isShippedSelectionMode
+                    refreshEnabled = !uiState.isShippedSelectionMode,
+                    showAiQueryButton = aiSettingsState.isReadyForRequests,
+                    onAiQueryClick = viewModel::openAiOrderQuerySheet
                 )
+
+                activeAiOrderFilter?.let { filter ->
+                    ActiveAiFilterBanner(
+                        filter = filter,
+                        onReopenSheet = viewModel::openAiOrderQuerySheet,
+                        onClear = viewModel::clearActiveAiOrderFilter,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                    )
+                }
 
                 if (uiState.authStatus == AuthStatus.NEEDS_MANUAL_LOGIN &&
                     uiState.filteredOrders.isNotEmpty() &&
@@ -761,14 +778,16 @@ fun OrdersScreen(
                                         uiState.selectedProvinceScope,
                                         pageFilter,
                                         uiState.searchQuery,
-                                        uiState.resolvedLogisticsByOrderId
+                                        uiState.resolvedLogisticsByOrderId,
+                                        activeAiOrderFilter
                                     ) {
                                         OrderViewModel.filterOrders(
                                             orders = pageRaw.orEmpty(),
                                             provinceScope = uiState.selectedProvinceScope,
                                             timeFilter = pageFilter,
                                             searchQuery = uiState.searchQuery,
-                                            resolvedLogistics = uiState.resolvedLogisticsByOrderId
+                                            resolvedLogistics = uiState.resolvedLogisticsByOrderId,
+                                            aiOrderFilter = activeAiOrderFilter
                                         )
                                     }
                                 }
@@ -1310,6 +1329,7 @@ fun OrdersScreen(
             trackingPhoneTail = uiState.trackingPhoneTail,
             appUpdateState = uiState.appUpdateState,
             preferUpdateMirror = uiState.preferUpdateMirror,
+            aiSettingsState = aiSettingsState,
             onBack = {
                 showAnalyticsScreen = false
                 showChangelogScreen = false
@@ -1332,6 +1352,11 @@ fun OrdersScreen(
                     context.startActivity(viewModel.appUpdateManager.buildUnknownSourcesSettingsIntent())
                 }
             },
+            onToggleAiEnabled = viewModel::setAiEnabled,
+            onSaveAiApiKey = viewModel::saveAiApiKey,
+            onClearAiApiKey = viewModel::clearAiApiKey,
+            onTestAiConnection = viewModel::testAiConnection,
+            onResetAiUsageStats = viewModel::resetAiUsageStats,
             onSaveAndRelogin = { acc, pwd ->
                 showAnalyticsScreen = false
                 showChangelogScreen = false
@@ -1359,6 +1384,10 @@ fun OrdersScreen(
     ) {
         DataAnalyticsScreen(
             state = analyticsUiState,
+            aiReady = aiSettingsState.isReadyForRequests,
+            aiBriefingState = aiBriefingState,
+            onGenerateAiBriefing = viewModel::generateAnalyticsAiBriefing,
+            onCancelAiBriefing = viewModel::cancelAnalyticsAiBriefing,
             onBack = { showAnalyticsScreen = false },
             onEnsureLoaded = viewModel::ensureAnalyticsLoaded,
             onRefresh = viewModel::reloadAnalytics,
@@ -1444,6 +1473,26 @@ fun OrdersScreen(
             onApply = viewModel::applyCustomTimeRange,
             onReset = viewModel::resetTimeFilter,
             onDismiss = viewModel::dismissCustomTimeSheet
+        )
+    }
+
+    // AI Natural-Language Order Query Modal Sheet
+    if (nlQueryState.isSheetOpen && aiSettingsState.isReadyForRequests) {
+        val loadedCount = uiState.rawOrdersByTab[uiState.selectedTab]?.size ?: 0
+        val tabLabel = if (uiState.selectedTab == OrderTab.PENDING_SHIPMENT) {
+            stringResource(R.string.tab_pending_shipment)
+        } else {
+            stringResource(R.string.tab_recent_shipped)
+        }
+        AiOrderQueryBottomSheet(
+            state = nlQueryState,
+            loadedOrderCount = loadedCount,
+            currentTabLabel = tabLabel,
+            onQueryTextChange = viewModel::updateAiOrderQueryText,
+            onSubmitQuery = viewModel::submitAiOrderQuery,
+            onCancelQuery = viewModel::cancelAiOrderQuery,
+            onApplyFilter = viewModel::applyAiOrderFilterFromResult,
+            onDismiss = viewModel::dismissAiOrderQuerySheet
         )
     }
 }

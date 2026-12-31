@@ -64,6 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.model.AiBriefingState
 import com.example.model.AnalyticsPartyRole
 import com.example.model.AnalyticsRankSortMetric
 import com.example.model.AnalyticsRegionFilter
@@ -73,6 +74,7 @@ import com.example.model.AnalyticsTrendMetric
 import com.example.model.AnalyticsUiState
 import com.example.model.TimeFilterState
 import com.example.model.TimePreset
+import com.example.ui.components.AnalyticsAiBriefingCard
 import com.example.ui.components.AnalyticsKpiHeroCard
 import com.example.ui.components.AnalyticsPartyRankCard
 import com.example.ui.components.AnalyticsProvinceRankCard
@@ -88,6 +90,10 @@ import kotlin.math.roundToInt
 @Composable
 fun DataAnalyticsScreen(
     state: AnalyticsUiState,
+    aiReady: Boolean = false,
+    aiBriefingState: AiBriefingState = AiBriefingState.Idle,
+    onGenerateAiBriefing: () -> Unit = {},
+    onCancelAiBriefing: () -> Unit = {},
     onBack: () -> Unit,
     onEnsureLoaded: () -> Unit,
     onRefresh: () -> Unit,
@@ -294,6 +300,17 @@ fun DataAnalyticsScreen(
                             region = state.selectedRegion,
                             timeRange = state.selectedTimeRange
                         )
+                    }
+
+                    if (aiReady) {
+                        item(key = "ai_briefing") {
+                            AnalyticsAiBriefingCard(
+                                briefingState = aiBriefingState,
+                                hasData = state.summary.orderCount > 0,
+                                onGenerate = onGenerateAiBriefing,
+                                onCancel = onCancelAiBriefing
+                            )
+                        }
                     }
 
                     item(key = "trend_chart") {
