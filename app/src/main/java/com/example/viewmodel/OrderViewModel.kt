@@ -114,7 +114,7 @@ data class OrdersUiState(
         var gdCount = 0
         var nonGdCount = 0
         for (item in orders) {
-            if (OrderJsonParser.isGuangdongProvince(item.province)) {
+            if (OrderJsonParser.isGuangdongOrGuangxiProvince(item.province)) {
                 gdCount++
             } else {
                 nonGdCount++
@@ -1562,7 +1562,7 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
         prefetchJob?.cancel()
         activeFetchJob = viewModelScope.launch {
             val activeProvince = _uiState.value.selectedProvinceScope
-            val scopeLabel = if (activeProvince == ProvinceScope.GUANGDONG) "广东省" else "非广东省"
+            val scopeLabel = if (activeProvince == ProvinceScope.GUANGDONG) "广东和广西" else "非广东和广西"
             _uiState.update { state ->
                 val hasExistingData = state.rawOrdersByTab[tab] != null
                 state.copy(

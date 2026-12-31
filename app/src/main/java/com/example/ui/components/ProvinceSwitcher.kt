@@ -53,6 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.OrderTab
 import com.example.model.ProvinceScope
@@ -119,7 +120,7 @@ fun ProvinceSwitcherPill(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(start = 9.dp, end = 6.dp, top = 4.5.dp, bottom = 4.5.dp)
+                modifier = Modifier.padding(start = 7.dp, end = 4.dp, top = 4.5.dp, bottom = 4.5.dp)
             ) {
                 AnimatedContent(
                     targetState = selectedScope,
@@ -145,9 +146,9 @@ fun ProvinceSwitcherPill(
                             },
                             contentDescription = null,
                             tint = iconTint,
-                            modifier = Modifier.size(13.dp)
+                            modifier = Modifier.size(12.5.dp)
                         )
-                        Spacer(modifier = Modifier.width(3.dp))
+                        Spacer(modifier = Modifier.width(2.5.dp))
                         Text(
                             text = if (scope == ProvinceScope.GUANGDONG) {
                                 stringResource(R.string.province_guangdong)
@@ -155,20 +156,23 @@ fun ProvinceSwitcherPill(
                                 stringResource(R.string.province_non_guangdong)
                             },
                             style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = if (scope == ProvinceScope.GUANGDONG) 11.5.sp else 11.sp
                             ),
                             color = Color.White,
-                            maxLines = 1
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
-                Spacer(modifier = Modifier.width(2.dp))
+                Spacer(modifier = Modifier.width(1.dp))
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowDown,
                     contentDescription = stringResource(R.string.action_switch_province),
                     tint = Color.White.copy(alpha = 0.88f),
                     modifier = Modifier
-                        .size(15.dp)
+                        .size(14.dp)
                         .rotate(arrowRotation)
                 )
             }
@@ -200,7 +204,7 @@ fun ProvinceSwitcherPopover(
     ) {
         Column(
             modifier = Modifier
-                .width(268.dp)
+                .width(288.dp)
                 .padding(8.dp)
         ) {
             Row(

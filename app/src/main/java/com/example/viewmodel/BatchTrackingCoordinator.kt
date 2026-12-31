@@ -499,7 +499,7 @@ class BatchTrackingCoordinator(
         pauseBatchQuery()
         prepJob?.cancel()
         val provinceScope = _uiState.value.activeProvinceScope
-        val provinceLabel = if (provinceScope == ProvinceScope.GUANGDONG) "广东省" else "非广东省"
+        val provinceLabel = if (provinceScope == ProvinceScope.GUANGDONG) "广东和广西" else "非广东和广西"
 
         _uiState.update {
             it.copy(

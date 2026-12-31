@@ -395,9 +395,9 @@ private fun AnalyticsFilterControlPanel(
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Row 1: Region selector (全部 / 广东省 / 非广东省 / 选省份 ▾)
+            // Row 1: Region selector (全部 / 广东和广西 / 非广东和广西 / 选省份 ▾)
             Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -406,21 +406,21 @@ private fun AnalyticsFilterControlPanel(
                     selected = selectedRegion is AnalyticsRegionFilter.All,
                     onClick = { onSelectRegion(AnalyticsRegionFilter.All) },
                     testTag = "analytics_region_all",
-                    modifier = Modifier.weight(0.85f)
+                    modifier = Modifier.weight(0.68f)
                 )
                 RegionSegmentChip(
-                    label = "广东省",
+                    label = "广东和广西",
                     selected = selectedRegion is AnalyticsRegionFilter.Guangdong,
                     onClick = { onSelectRegion(AnalyticsRegionFilter.Guangdong) },
                     testTag = "analytics_region_gd",
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1.12f)
                 )
                 RegionSegmentChip(
-                    label = "非广东省",
+                    label = "非广东和广西",
                     selected = selectedRegion is AnalyticsRegionFilter.NonGuangdong,
                     onClick = { onSelectRegion(AnalyticsRegionFilter.NonGuangdong) },
                     testTag = "analytics_region_non_gd",
-                    modifier = Modifier.weight(1.1f)
+                    modifier = Modifier.weight(1.30f)
                 )
                 RegionSegmentChip(
                     label = if (selectedRegion is AnalyticsRegionFilter.SpecificProvinces) {
@@ -432,7 +432,7 @@ private fun AnalyticsFilterControlPanel(
                     showDropdown = true,
                     onClick = onOpenProvincePicker,
                     testTag = "analytics_region_provinces",
-                    modifier = Modifier.weight(1.1f)
+                    modifier = Modifier.weight(0.95f)
                 )
             }
 
@@ -513,7 +513,7 @@ private fun RegionSegmentChip(
             Row(
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 7.dp)
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 7.dp)
             ) {
                 Text(
                     text = label,

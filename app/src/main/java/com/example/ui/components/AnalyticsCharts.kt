@@ -175,7 +175,7 @@ fun AnalyticsKpiHeroCard(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = "广东省 ${summary.gdCount}单 ($gdPct%)",
+                                    text = "广东和广西 ${summary.gdCount}单 ($gdPct%)",
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontWeight = FontWeight.SemiBold,
                                         fontFeatureSettings = "tnum"
@@ -183,7 +183,7 @@ fun AnalyticsKpiHeroCard(
                                     color = Color(0xFF93C5FD)
                                 )
                                 Text(
-                                    text = "非广东省 ${summary.nonGdCount}单 ($nonGdPct%)",
+                                    text = "非广东和广西 ${summary.nonGdCount}单 ($nonGdPct%)",
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontWeight = FontWeight.SemiBold,
                                         fontFeatureSettings = "tnum"
@@ -1111,7 +1111,7 @@ fun AnalyticsProvinceRankCard(
                             AnalyticsRankSortMetric.AVG_PRICE -> item.avgPrice
                         }
                         val ratio = (rawVal / topMetricValue).toFloat().coerceIn(0.04f, 1f)
-                        val barColor = if (item.provinceName == "广东省") primaryColor else secondaryColor
+                        val barColor = if (item.provinceName == "广东省" || item.provinceName == "广西壮族自治区") primaryColor else secondaryColor
 
                         Column(
                             modifier = Modifier

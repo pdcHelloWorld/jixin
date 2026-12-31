@@ -13,8 +13,8 @@ sealed interface AnalyticsRegionFilter {
 
     fun displayLabel(): String = when (this) {
         All -> "全部地区"
-        Guangdong -> "广东省"
-        NonGuangdong -> "非广东省"
+        Guangdong -> "广东和广西"
+        NonGuangdong -> "非广东和广西"
         is SpecificProvinces -> when {
             provinces.isEmpty() -> "选择省份"
             provinces.size == 1 -> provinces.first()
@@ -24,8 +24,8 @@ sealed interface AnalyticsRegionFilter {
 
     fun shortTag(): String = when (this) {
         All -> "全国"
-        Guangdong -> "广东省"
-        NonGuangdong -> "非广东省"
+        Guangdong -> "广东和广西"
+        NonGuangdong -> "非广东和广西"
         is SpecificProvinces -> when {
             provinces.isEmpty() -> "选省份"
             provinces.size == 1 -> ChinaProvinces.shortName(provinces.first())
@@ -296,16 +296,17 @@ object AnalyticsTimeRanges {
 object ChinaProvinces {
     const val UNKNOWN = "未知省份"
     const val GUANGDONG = "广东省"
+    const val GUANGXI = "广西壮族自治区"
 
     val ALL_PROVINCES: List<String> = listOf(
-        "广东省",
+        "广东省", "广西壮族自治区",
         "北京市", "天津市", "上海市", "重庆市",
         "河北省", "山西省", "辽宁省", "吉林省", "黑龙江省",
         "江苏省", "浙江省", "安徽省", "福建省", "江西省", "山东省",
         "河南省", "湖北省", "湖南省", "海南省",
         "四川省", "贵州省", "云南省", "陕西省", "甘肃省", "青海省",
         "台湾省",
-        "内蒙古自治区", "广西壮族自治区", "西藏自治区", "宁夏回族自治区", "新疆维吾尔自治区",
+        "内蒙古自治区", "西藏自治区", "宁夏回族自治区", "新疆维吾尔自治区",
         "香港特别行政区", "澳门特别行政区"
     )
 
@@ -367,11 +368,18 @@ object ChinaProvinces {
 
     fun isGuangdong(raw: String?): Boolean = normalize(raw) == GUANGDONG
 
+    fun isGuangxi(raw: String?): Boolean = normalize(raw) == GUANGXI
+
+    fun isGuangdongOrGuangxi(raw: String?): Boolean {
+        val norm = normalize(raw)
+        return norm == GUANGDONG || norm == GUANGXI
+    }
+
     fun matchesNormalizedFilter(normalized: String, filter: AnalyticsRegionFilter): Boolean {
         return when (filter) {
             AnalyticsRegionFilter.All -> true
-            AnalyticsRegionFilter.Guangdong -> normalized == GUANGDONG
-            AnalyticsRegionFilter.NonGuangdong -> normalized != GUANGDONG
+            AnalyticsRegionFilter.Guangdong -> normalized == GUANGDONG || normalized == GUANGXI
+            AnalyticsRegionFilter.NonGuangdong -> normalized != GUANGDONG && normalized != GUANGXI
             is AnalyticsRegionFilter.SpecificProvinces -> {
                 if (filter.provinces.isEmpty()) true else normalized in filter.provinces
             }

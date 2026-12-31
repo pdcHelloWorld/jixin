@@ -72,7 +72,7 @@ fun ProvincePickerBottomSheet(
         mutableStateOf(
             when (currentRegion) {
                 is AnalyticsRegionFilter.SpecificProvinces -> currentRegion.provinces
-                AnalyticsRegionFilter.Guangdong -> setOf(ChinaProvinces.GUANGDONG)
+                AnalyticsRegionFilter.Guangdong -> setOf(ChinaProvinces.GUANGDONG, ChinaProvinces.GUANGXI)
                 else -> emptySet()
             }
         )

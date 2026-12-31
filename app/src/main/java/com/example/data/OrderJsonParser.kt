@@ -23,6 +23,7 @@ data class ParsedLogistics(
 object OrderJsonParser {
 
     const val TARGET_PROVINCE = "广东省"
+    const val TARGET_PROVINCE_GUANGXI = "广西壮族自治区"
 
     private val WHITESPACE_REGEX = Regex("""\s+""")
     private val BEARER_PREFIX_REGEX = Regex("""^Bearer\s+""", RegexOption.IGNORE_CASE)
@@ -54,14 +55,23 @@ object OrderJsonParser {
 
     fun isGuangdongProvince(province: String): Boolean {
         val normalized = normalizeText(province)
-        return normalized == TARGET_PROVINCE || normalized == "广东"
+        return normalized == TARGET_PROVINCE || normalized == "广东" || normalized.contains("广东")
+    }
+
+    fun isGuangxiProvince(province: String): Boolean {
+        val normalized = normalizeText(province)
+        return normalized == TARGET_PROVINCE_GUANGXI || normalized == "广西" || normalized.contains("广西")
+    }
+
+    fun isGuangdongOrGuangxiProvince(province: String): Boolean {
+        return isGuangdongProvince(province) || isGuangxiProvince(province)
     }
 
     fun matchesProvinceScope(province: String, scope: ProvinceScope): Boolean {
-        val isGd = isGuangdongProvince(province)
+        val inPrimaryScope = isGuangdongOrGuangxiProvince(province)
         return when (scope) {
-            ProvinceScope.GUANGDONG -> isGd
-            ProvinceScope.NON_GUANGDONG -> !isGd
+            ProvinceScope.GUANGDONG -> inPrimaryScope
+            ProvinceScope.NON_GUANGDONG -> !inPrimaryScope
         }
     }
 

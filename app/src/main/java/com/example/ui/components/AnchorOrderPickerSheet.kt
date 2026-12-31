@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.OrderJsonParser
 import com.example.model.AnchorOrderCandidate
+import com.example.model.ChinaProvinces
 import com.example.model.OrderItem
 import com.example.model.ProvinceScope
 import com.example.ui.theme.AppIcons
@@ -501,7 +502,7 @@ private fun AnchorOrderCandidateCard(
                         }
                     ) {
                         Text(
-                            text = order.province,
+                            text = ChinaProvinces.shortName(order.province),
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                             color = if (matchesActiveProvince) {
                                 MaterialTheme.colorScheme.primary

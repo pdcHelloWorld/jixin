@@ -12,8 +12,10 @@ import com.example.model.AnalyticsTimeRanges
 import com.example.model.AnalyticsTrendGranularity
 import com.example.model.BatchTimePreset
 import com.example.model.BatchTimeRange
+import com.example.model.ChinaProvinces
 import com.example.model.MarkdownBlock
 import com.example.model.OrderItem
+import com.example.model.ProvinceScope
 import com.example.model.TimeFilterState
 import com.example.model.TimePreset
 import com.example.model.TrackingResult
@@ -677,5 +679,31 @@ class OrderParserAndFilterTest {
         val combined = ChangelogParser.mergeTimelineEntries(jsonEntries, htmlEntries, tagEntries)
         assertEquals(5, combined.size)
         assertEquals(listOf("v1.3.1", "v1.2.0", "v1.1.3", "v1.1.0", "v1.0"), combined.map { it.tagName })
+    }
+
+    @Test
+    fun guangdongAndGuangxiScope_matchesBothProvincesAndExcludesOthers() {
+        assertTrue(OrderJsonParser.matchesProvinceScope("广东省", ProvinceScope.GUANGDONG))
+        assertTrue(OrderJsonParser.matchesProvinceScope("广东", ProvinceScope.GUANGDONG))
+        assertTrue(OrderJsonParser.matchesProvinceScope("广西壮族自治区", ProvinceScope.GUANGDONG))
+        assertTrue(OrderJsonParser.matchesProvinceScope("广西", ProvinceScope.GUANGDONG))
+        assertFalse(OrderJsonParser.matchesProvinceScope("浙江省", ProvinceScope.GUANGDONG))
+
+        assertFalse(OrderJsonParser.matchesProvinceScope("广东省", ProvinceScope.NON_GUANGDONG))
+        assertFalse(OrderJsonParser.matchesProvinceScope("广西壮族自治区", ProvinceScope.NON_GUANGDONG))
+        assertTrue(OrderJsonParser.matchesProvinceScope("浙江省", ProvinceScope.NON_GUANGDONG))
+
+        assertTrue(ChinaProvinces.matchesFilter("广东省", AnalyticsRegionFilter.Guangdong))
+        assertTrue(ChinaProvinces.matchesFilter("广西壮族自治区", AnalyticsRegionFilter.Guangdong))
+        assertTrue(ChinaProvinces.matchesFilter("广西", AnalyticsRegionFilter.Guangdong))
+        assertFalse(ChinaProvinces.matchesFilter("湖南省", AnalyticsRegionFilter.Guangdong))
+
+        assertFalse(ChinaProvinces.matchesFilter("广西壮族自治区", AnalyticsRegionFilter.NonGuangdong))
+        assertTrue(ChinaProvinces.matchesFilter("湖南省", AnalyticsRegionFilter.NonGuangdong))
+
+        assertEquals("广东和广西", AnalyticsRegionFilter.Guangdong.displayLabel())
+        assertEquals("非广东和广西", AnalyticsRegionFilter.NonGuangdong.displayLabel())
+        assertEquals("广东", ChinaProvinces.shortName("广东省"))
+        assertEquals("广西", ChinaProvinces.shortName("广西壮族自治区"))
     }
 }

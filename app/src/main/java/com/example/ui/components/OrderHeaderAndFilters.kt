@@ -267,7 +267,7 @@ fun CollapsibleOrdersHeader(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 16.dp, end = 6.dp),
+                            .padding(start = 14.dp, end = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
@@ -287,9 +287,10 @@ fun CollapsibleOrdersHeader(
                                         text = stringResource(R.string.app_name),
                                         style = MaterialTheme.typography.headlineMedium,
                                         color = Color.White,
-                                        maxLines = 1
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
-                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Spacer(modifier = Modifier.width(5.dp))
                                     ProvinceSwitcherPill(
                                         selectedScope = selectedProvinceScope,
                                         expanded = provinceMenuExpanded,
@@ -383,7 +384,9 @@ fun CollapsibleOrdersHeader(
                                                         fontWeight = FontWeight.SemiBold
                                                     ),
                                                     color = Color.White.copy(alpha = 0.92f),
-                                                    maxLines = 1
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
                                                 Icon(
                                                     imageVector = Icons.Rounded.KeyboardArrowDown,

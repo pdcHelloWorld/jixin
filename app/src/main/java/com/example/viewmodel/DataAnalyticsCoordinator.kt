@@ -376,7 +376,7 @@ class DataAnalyticsCoordinator(
 
                 val normProv = ChinaProvinces.normalize(order.province)
                 provinceCountsMap[normProv] = (provinceCountsMap[normProv] ?: 0) + 1
-                if (normProv == ChinaProvinces.GUANGDONG) {
+                if (normProv == ChinaProvinces.GUANGDONG || normProv == ChinaProvinces.GUANGXI) {
                     gdCount++
                     gdAmount += price
                 } else {

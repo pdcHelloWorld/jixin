@@ -1,11 +1,11 @@
 <resources>
     <string name="app_name">邮信订单</string>
-    <string name="province_guangdong">广东省</string>
-    <string name="province_non_guangdong">非广东省</string>
+    <string name="province_guangdong">广东和广西</string>
+    <string name="province_non_guangdong">非广东和广西</string>
     <string name="province_unknown">未知省份</string>
     <string name="province_switcher_title">订单区域范围</string>
-    <string name="province_guangdong_desc">仅查看广东省内寄信订单</string>
-    <string name="province_non_guangdong_desc">查看全国其他省份寄信订单</string>
+    <string name="province_guangdong_desc">仅查看广东和广西的寄信订单</string>
+    <string name="province_non_guangdong_desc">查看其他省份的寄信订单</string>
     <string name="action_switch_province">切换省份范围</string>
     <string name="tab_pending_shipment">待发货</string>
     <string name="tab_recent_shipped">近两天已发货</string>
@@ -63,10 +63,10 @@
     <string name="label_session_needs_login">需要重新验证登录</string>
     <string name="status_auto_logging_in">正在连接后台并自动登录…</string>
     <string name="status_scanning_orders">正在筛选订单…</string>
-    <string name="empty_pending_title">暂无广东省待发货订单</string>
-    <string name="empty_shipped_title">近两天暂无广东省已发货订单</string>
-    <string name="empty_pending_non_gd_title">暂无非广东省待发货订单</string>
-    <string name="empty_shipped_non_gd_title">近两天暂无非广东省已发货订单</string>
+    <string name="empty_pending_title">暂无广东和广西待发货订单</string>
+    <string name="empty_shipped_title">近两天暂无广东和广西已发货订单</string>
+    <string name="empty_pending_non_gd_title">暂无非广东和广西待发货订单</string>
+    <string name="empty_shipped_non_gd_title">近两天暂无非广东和广西已发货订单</string>
     <string name="empty_time_filtered_hint">当前时间筛选范围内没有匹配的订单，可尝试切换或重置时间段。</string>
     <string name="empty_default_hint">下拉页面或点击下方按钮即可重新同步后台最新数据。</string>
     <string name="action_batch_tracking">批量查物流</string>

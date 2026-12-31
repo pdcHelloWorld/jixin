@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.OrderJsonParser
+import com.example.model.ChinaProvinces
 import com.example.model.OrderItem
 import com.example.ui.theme.AppIcons
 import com.example.ui.theme.LocalYouxinColors
@@ -241,7 +242,11 @@ fun OrderCard(
                         border = BorderStroke(0.5.dp, extColors.cardBorder)
                     ) {
                         Text(
-                            text = order.province.ifBlank { stringResource(R.string.province_unknown) },
+                            text = if (order.province.isBlank()) {
+                                stringResource(R.string.province_unknown)
+                            } else {
+                                ChinaProvinces.shortName(order.province)
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,

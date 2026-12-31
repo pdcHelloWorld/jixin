@@ -314,7 +314,7 @@ class OrderRepository(
         // Seed any preloaded matches discovered during self-calibration (deduped automatically)
         queryPlan.preloadedMatches.forEach(::recordRow)
 
-        val scopeLabel = if (activeProvinceScope == ProvinceScope.GUANGDONG) "广东省" else "非广东省"
+        val scopeLabel = if (activeProvinceScope == ProvinceScope.GUANGDONG) "广东和广西" else "非广东和广西"
         val multiSpec = queryPlan.specs.size > 1
 
         for ((specIdx, querySpec) in queryPlan.specs.withIndex()) {
@@ -512,7 +512,7 @@ class OrderRepository(
         forceRefresh: Boolean = false,
         onProgress: (String) -> Unit
     ): List<OrderItem> {
-        val scopeLabel = if (activeProvinceScope == ProvinceScope.GUANGDONG) "广东省" else "非广东省"
+        val scopeLabel = if (activeProvinceScope == ProvinceScope.GUANGDONG) "广东和广西" else "非广东和广西"
         if (!forceRefresh) {
             val cached = getCachedOrders(OrderTab.RECENT_SHIPPED)
             if (cached != null &&

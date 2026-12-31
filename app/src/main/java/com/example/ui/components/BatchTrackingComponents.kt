@@ -73,6 +73,7 @@ import com.example.R
 import com.example.model.BatchItemStatus
 import com.example.model.BatchTimePreset
 import com.example.model.BatchTimeRange
+import com.example.model.ChinaProvinces
 import com.example.model.BatchTrackingItem
 import com.example.model.BatchTrackingTab
 import com.example.model.TrackingResult
@@ -617,7 +618,7 @@ fun BatchOrderTraceCard(
             ) {
                 Text(
                     text = listOfNotNull(
-                        item.order.province.takeIf { it.isNotBlank() },
+                        item.order.province.takeIf { it.isNotBlank() }?.let(ChinaProvinces::shortName),
                         item.order.createTimeText.takeIf { it.isNotBlank() }
                     ).joinToString(" · "),
                     style = MaterialTheme.typography.labelSmall,
