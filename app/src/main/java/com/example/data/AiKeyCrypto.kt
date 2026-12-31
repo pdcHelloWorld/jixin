@@ -3,6 +3,7 @@ package com.example.data
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import com.example.model.AiProvider
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -11,16 +12,22 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Encrypts and decrypts the user's locally-entered Gemini API Key using an
- * Android Keystore-managed AES-256-GCM key (zero extra dependencies, API 24+ safe).
- * Ciphertext and IV are stored separately in Jetpack DataStore.
+ * Encrypts and decrypts locally-entered AI API Keys using Android Keystore-managed
+ * AES-256-GCM keys (zero extra dependencies, API 24+ safe).
+ * Ciphertext and IV are stored separately in Jetpack DataStore per provider.
  */
 object AiKeyCrypto {
 
     private const val ANDROID_KEYSTORE = "AndroidKeyStore"
-    private const val KEY_ALIAS = "youxin_gemini_api_key_v1"
+    private const val GOOGLE_KEY_ALIAS = "youxin_gemini_api_key_v1"
+    private const val QINIU_KEY_ALIAS = "youxin_qiniu_api_key_v1"
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
     private const val GCM_TAG_BITS = 128
+
+    private fun aliasFor(provider: AiProvider): String = when (provider) {
+        AiProvider.GOOGLE -> GOOGLE_KEY_ALIAS
+        AiProvider.QINIU -> QINIU_KEY_ALIAS
+    }
 
     data class EncryptedPayload(
         val ciphertextBase64: String,
@@ -37,8 +44,8 @@ object AiKeyCrypto {
         }
     }
 
-    fun encrypt(plainText: String): EncryptedPayload {
-        val secretKey = getOrCreateSecretKey()
+    fun encrypt(plainText: String, provider: AiProvider = AiProvider.GOOGLE): EncryptedPayload {
+        val secretKey = getOrCreateSecretKey(aliasFor(provider))
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, secretKey)
         val encrypted = cipher.doFinal(plainText.toByteArray(StandardCharsets.UTF_8))
@@ -49,11 +56,15 @@ object AiKeyCrypto {
         )
     }
 
-    fun decrypt(ciphertextBase64: String, ivBase64: String): String? {
+    fun decrypt(
+        ciphertextBase64: String,
+        ivBase64: String,
+        provider: AiProvider = AiProvider.GOOGLE
+    ): String? {
         if (ciphertextBase64.isBlank() || ivBase64.isBlank()) return null
         return runCatching {
             val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-            val secretKey = keyStore.getKey(KEY_ALIAS, null) as? SecretKey ?: return null
+            val secretKey = keyStore.getKey(aliasFor(provider), null) as? SecretKey ?: return null
             val ciphertext = Base64.decode(ciphertextBase64, Base64.NO_WRAP)
             val iv = Base64.decode(ivBase64, Base64.NO_WRAP)
             val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -62,23 +73,24 @@ object AiKeyCrypto {
         }.getOrNull()
     }
 
-    fun deleteKeyEntry() {
+    fun deleteKeyEntry(provider: AiProvider = AiProvider.GOOGLE) {
         runCatching {
+            val alias = aliasFor(provider)
             val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-            if (keyStore.containsAlias(KEY_ALIAS)) {
-                keyStore.deleteEntry(KEY_ALIAS)
+            if (keyStore.containsAlias(alias)) {
+                keyStore.deleteEntry(alias)
             }
         }
     }
 
-    private fun getOrCreateSecretKey(): SecretKey {
+    private fun getOrCreateSecretKey(alias: String): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+        val existing = keyStore.getKey(alias, null) as? SecretKey
         if (existing != null) return existing
 
         val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         val spec = KeyGenParameterSpec.Builder(
-            KEY_ALIAS,
+            alias,
             KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
         )
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)

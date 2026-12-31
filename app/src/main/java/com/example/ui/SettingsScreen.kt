@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.sp
 import com.example.BuildConfig
 import com.example.R
 import com.example.data.AppUpdateManager
+import com.example.model.AiProvider
 import com.example.model.AiSettingsState
 import com.example.model.AppUpdateState
 import com.example.model.AuthStatus
@@ -113,6 +114,7 @@ fun SettingsScreen(
     onClearAiApiKey: () -> Unit,
     onTestAiConnection: () -> Unit,
     onResetAiUsageStats: () -> Unit,
+    onSelectAiProvider: (AiProvider) -> Unit = {},
     onSaveAndRelogin: (account: String, password: String) -> Unit,
     onOpenWebLogin: () -> Unit
 ) {
@@ -387,10 +389,11 @@ fun SettingsScreen(
                     }
                 }
 
-                // Module 5 (Bottom): Collapsible Gemini 3.5 Flash-Lite AI Assistant (Default OFF)
+                // Module 5 (Bottom): Collapsible Multi-Provider AI Assistant (Default OFF)
                 AiAssistantSettingsCard(
                     state = aiSettingsState,
                     onToggleEnabled = onToggleAiEnabled,
+                    onSelectProvider = onSelectAiProvider,
                     onSaveApiKey = onSaveAiApiKey,
                     onClearApiKey = onClearAiApiKey,
                     onTestConnection = onTestAiConnection,

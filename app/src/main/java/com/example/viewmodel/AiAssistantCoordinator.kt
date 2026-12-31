@@ -1,5 +1,6 @@
 package com.example.viewmodel
 
+import com.example.data.AiGatewayClient
 import com.example.data.AiPreferencesStore
 import com.example.data.AiSanitizerAndQueryEngine
 import com.example.data.AnalyticsAiInsightsEngine
@@ -10,8 +11,15 @@ import com.example.model.AiBriefingState
 import com.example.model.AiCallUsageMetadata
 import com.example.model.AiConnectionTestState
 import com.example.model.AiErrorKind
+import com.example.model.AiHubActionType
+import com.example.model.AiHubEntry
+import com.example.model.AiHubTargetTab
+import com.example.model.AiHubUiState
+import com.example.model.AiProvider
+import com.example.model.AiProviderKeyState
 import com.example.model.AiSettingsState
 import com.example.model.AiThinkingLevel
+import com.example.model.AiUsageStats
 import com.example.model.AnalyticsQaMessage
 import com.example.model.AnalyticsQaUiState
 import com.example.model.AnalyticsUiState
@@ -19,6 +27,7 @@ import com.example.model.NlOrderQueryResult
 import com.example.model.NlOrderQueryUiState
 import com.example.model.NlQueryPhase
 import com.example.model.OrderItem
+import com.example.model.OrderTab
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,14 +40,25 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Coordinates Gemini 3.5 Flash-Lite settings, Keystore-backed encrypted key lifecycle,
- * local usage statistics, Data Analytics briefings, and hybrid natural-language order search.
+ * Coordinates multi-provider AI settings (Google AI Studio & Qiniu Cloud),
+ * Keystore-backed encrypted key lifecycle, local usage statistics with per-provider reset hours,
+ * Data Analytics briefings, and the unified AI Hub command engine.
  */
 class AiAssistantCoordinator(
     private val store: AiPreferencesStore,
-    private val client: GeminiDirectClient,
+    private val gatewayClient: AiGatewayClient,
     private val scope: CoroutineScope
 ) {
+    constructor(
+        store: AiPreferencesStore,
+        client: GeminiDirectClient,
+        scope: CoroutineScope
+    ) : this(
+        store = store,
+        gatewayClient = AiGatewayClient(geminiClient = client),
+        scope = scope
+    )
+
     private val _settingsState = MutableStateFlow(AiSettingsState())
     val settingsState: StateFlow<AiSettingsState> = _settingsState.asStateFlow()
 
@@ -51,6 +71,9 @@ class AiAssistantCoordinator(
     private val _nlQueryState = MutableStateFlow(NlOrderQueryUiState())
     val nlQueryState: StateFlow<NlOrderQueryUiState> = _nlQueryState.asStateFlow()
 
+    private val _aiHubState = MutableStateFlow(AiHubUiState())
+    val aiHubState: StateFlow<AiHubUiState> = _aiHubState.asStateFlow()
+
     private val _activeOrderFilter = MutableStateFlow<ActiveAiOrderFilter?>(null)
     val activeOrderFilter: StateFlow<ActiveAiOrderFilter?> = _activeOrderFilter.asStateFlow()
 
@@ -58,7 +81,9 @@ class AiAssistantCoordinator(
     private var briefingJob: Job? = null
     private var qaJob: Job? = null
     private var nlQueryJob: Job? = null
+    private var aiHubJob: Job? = null
     private var qaMessageSeq: Long = 0L
+    private var aiHubEntrySeq: Long = 0L
 
     fun loadInitialSettings() {
         scope.launch {
@@ -67,6 +92,9 @@ class AiAssistantCoordinator(
                 it.copy(
                     isInitialized = true,
                     enabled = snap.enabled,
+                    selectedProvider = snap.selectedProvider,
+                    providerKeys = snap.providerKeys,
+                    providerUsageStats = snap.providerUsageStats,
                     hasApiKey = snap.hasEncryptedKey,
                     maskedKeyPreview = snap.maskedKeyPreview,
                     keyNeedsReentry = snap.keyNeedsReentry,
@@ -76,14 +104,40 @@ class AiAssistantCoordinator(
         }
     }
 
+    fun selectProvider(provider: AiProvider) {
+        if (_settingsState.value.selectedProvider == provider) return
+        testJob?.cancel()
+        scope.launch {
+            store.setSelectedProvider(provider)
+            _settingsState.update { state ->
+                val keyState = state.providerKeys[provider] ?: AiProviderKeyState()
+                val usage = state.providerUsageStats[provider] ?: AiUsageStats()
+                state.copy(
+                    selectedProvider = provider,
+                    hasApiKey = keyState.hasApiKey,
+                    maskedKeyPreview = keyState.maskedKeyPreview,
+                    keyNeedsReentry = keyState.keyNeedsReentry,
+                    usageStats = usage,
+                    testState = AiConnectionTestState.Idle,
+                    statusNotice = if (state.enabled && !keyState.hasApiKey) {
+                        "已切换至 ${provider.displayName}，请填写并保存 API Key"
+                    } else {
+                        "已切换至 ${provider.displayName}（${provider.modelId}）"
+                    }
+                )
+            }
+        }
+    }
+
     fun setAiEnabled(enabled: Boolean) {
         scope.launch {
             store.setEnabled(enabled)
             _settingsState.update {
+                val p = it.selectedProvider
                 it.copy(
                     enabled = enabled,
                     statusNotice = if (enabled && !it.hasApiKey) {
-                        "请填写并保存 Google AI Studio API Key 后即可使用 AI 功能"
+                        "请填写并保存 ${p.displayName} API Key 后即可使用 AI 功能"
                     } else {
                         null
                     }
@@ -94,31 +148,41 @@ class AiAssistantCoordinator(
                 _briefingState.value = AiBriefingState.Idle
                 _analyticsQaState.value = AnalyticsQaUiState()
                 _nlQueryState.value = NlOrderQueryUiState()
+                _aiHubState.value = AiHubUiState()
                 _activeOrderFilter.value = null
             }
         }
     }
 
     fun saveApiKey(rawKey: String) {
+        val provider = _settingsState.value.selectedProvider
         val clean = rawKey.trim()
         if (clean.length < 10) {
             _settingsState.update {
-                it.copy(statusNotice = "密钥格式过短，请粘贴完整的 Google AI Studio API Key")
+                it.copy(statusNotice = "密钥格式过短，请粘贴完整的 ${provider.displayName} API Key")
             }
             return
         }
         _settingsState.update { it.copy(isSavingKey = true, statusNotice = null) }
         scope.launch {
             try {
-                val preview = store.saveEncryptedApiKey(clean)
-                _settingsState.update {
-                    it.copy(
+                val preview = store.saveEncryptedApiKey(clean, provider)
+                val updatedKeyState = AiProviderKeyState(
+                    hasApiKey = true,
+                    maskedKeyPreview = preview,
+                    keyNeedsReentry = false
+                )
+                _settingsState.update { state ->
+                    val newMap = state.providerKeys + (provider to updatedKeyState)
+                    val isSelected = state.selectedProvider == provider
+                    state.copy(
                         isSavingKey = false,
-                        hasApiKey = true,
-                        maskedKeyPreview = preview,
-                        keyNeedsReentry = false,
-                        testState = AiConnectionTestState.Idle,
-                        statusNotice = "API Key 已通过系统 Keystore 加密保存至本机"
+                        providerKeys = newMap,
+                        hasApiKey = if (isSelected) true else state.hasApiKey,
+                        maskedKeyPreview = if (isSelected) preview else state.maskedKeyPreview,
+                        keyNeedsReentry = if (isSelected) false else state.keyNeedsReentry,
+                        testState = if (isSelected) AiConnectionTestState.Idle else state.testState,
+                        statusNotice = "${provider.displayName} 密钥已通过系统 Keystore 加密保存至本机"
                     )
                 }
             } catch (e: Exception) {
@@ -133,16 +197,21 @@ class AiAssistantCoordinator(
     }
 
     fun clearApiKey() {
+        val provider = _settingsState.value.selectedProvider
         cancelAllAiRequests()
         scope.launch {
-            store.clearApiKey()
-            _settingsState.update {
-                it.copy(
-                    hasApiKey = false,
-                    maskedKeyPreview = "",
-                    keyNeedsReentry = false,
-                    testState = AiConnectionTestState.Idle,
-                    statusNotice = "已清除本地保存的 API Key"
+            store.clearApiKey(provider)
+            val emptyKey = AiProviderKeyState()
+            _settingsState.update { state ->
+                val newMap = state.providerKeys + (provider to emptyKey)
+                val isSelected = state.selectedProvider == provider
+                state.copy(
+                    providerKeys = newMap,
+                    hasApiKey = if (isSelected) false else state.hasApiKey,
+                    maskedKeyPreview = if (isSelected) "" else state.maskedKeyPreview,
+                    keyNeedsReentry = if (isSelected) false else state.keyNeedsReentry,
+                    testState = if (isSelected) AiConnectionTestState.Idle else state.testState,
+                    statusNotice = "已清除本地保存的 ${provider.displayName} API Key"
                 )
             }
             _briefingState.value = AiBriefingState.Idle
@@ -153,6 +222,7 @@ class AiAssistantCoordinator(
     }
 
     fun testConnection() {
+        val provider = _settingsState.value.selectedProvider
         testJob?.cancel()
         _settingsState.update {
             it.copy(
@@ -161,12 +231,12 @@ class AiAssistantCoordinator(
             )
         }
         testJob = scope.launch {
-            val apiKey = store.readDecryptedApiKey()
+            val apiKey = store.readDecryptedApiKey(provider)
             if (apiKey.isNullOrBlank()) {
                 _settingsState.update {
                     it.copy(
                         testState = AiConnectionTestState.Error(
-                            message = "请先保存有效的 API Key",
+                            message = "请先保存有效的 ${provider.displayName} API Key",
                             kind = AiErrorKind.MISSING_KEY
                         )
                     )
@@ -174,17 +244,22 @@ class AiAssistantCoordinator(
                 return@launch
             }
             try {
-                val result = client.generateContent(
+                val result = gatewayClient.generateContent(
+                    provider = provider,
                     apiKey = apiKey,
                     systemInstruction = "你是一个连通性测试助手。",
                     userPrompt = "请仅回复两个字：正常",
                     thinkingLevel = AiThinkingLevel.MINIMAL,
                     maxOutputTokens = 64
                 )
-                val updatedStats = store.recordCall(succeeded = true, usage = result.usage)
+                val updatedStats = store.recordCall(
+                    succeeded = true,
+                    usage = result.usage,
+                    provider = provider
+                )
+                applyUpdatedUsageStats(provider, updatedStats)
                 _settingsState.update {
                     it.copy(
-                        usageStats = updatedStats,
                         testState = AiConnectionTestState.Success(
                             latencyMs = result.latencyMs,
                             totalTokens = result.usage.totalTokens
@@ -194,14 +269,16 @@ class AiAssistantCoordinator(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: GeminiApiException) {
-                val updatedStats = if (e.kind != AiErrorKind.MISSING_KEY) {
-                    store.recordCall(succeeded = false, usage = e.usage)
-                } else {
-                    _settingsState.value.usageStats
+                if (e.kind != AiErrorKind.MISSING_KEY) {
+                    val updatedStats = store.recordCall(
+                        succeeded = false,
+                        usage = e.usage,
+                        provider = provider
+                    )
+                    applyUpdatedUsageStats(provider, updatedStats)
                 }
                 _settingsState.update {
                     it.copy(
-                        usageStats = updatedStats,
                         testState = AiConnectionTestState.Error(
                             message = e.message,
                             kind = e.kind
@@ -209,12 +286,16 @@ class AiAssistantCoordinator(
                     )
                 }
             } catch (e: Exception) {
-                val updatedStats = store.recordCall(succeeded = false, usage = null)
+                val updatedStats = store.recordCall(
+                    succeeded = false,
+                    usage = null,
+                    provider = provider
+                )
+                applyUpdatedUsageStats(provider, updatedStats)
                 _settingsState.update {
                     it.copy(
-                        usageStats = updatedStats,
                         testState = AiConnectionTestState.Error(
-                            message = e.message ?: "直连 Google AI Studio 失败",
+                            message = e.message ?: "直连 ${provider.displayName} 失败",
                             kind = AiErrorKind.UNKNOWN
                         )
                     )
@@ -224,19 +305,28 @@ class AiAssistantCoordinator(
     }
 
     fun resetUsageStats() {
+        val provider = _settingsState.value.selectedProvider
         scope.launch {
-            val fresh = store.resetUsageStats()
+            val fresh = store.resetUsageStats(provider)
+            applyUpdatedUsageStats(provider, fresh)
             _settingsState.update {
-                it.copy(
-                    usageStats = fresh,
-                    statusNotice = "本地调用统计已重置"
-                )
+                it.copy(statusNotice = "${provider.displayName} 本地调用统计已重置")
             }
         }
     }
 
     fun dismissStatusNotice() {
         _settingsState.update { it.copy(statusNotice = null) }
+    }
+
+    private fun applyUpdatedUsageStats(provider: AiProvider, stats: AiUsageStats) {
+        _settingsState.update { state ->
+            val map = state.providerUsageStats + (provider to stats)
+            state.copy(
+                providerUsageStats = map,
+                usageStats = if (state.selectedProvider == provider) stats else state.usageStats
+            )
+        }
     }
 
     fun onAnalyticsScopeChanged(currentAnalytics: AnalyticsUiState) {
@@ -263,9 +353,10 @@ class AiAssistantCoordinator(
         previousRawOrders: List<OrderItem>?
     ) {
         val settings = _settingsState.value
+        val provider = settings.selectedProvider
         if (!settings.enabled || !settings.hasApiKey) {
             _briefingState.value = AiBriefingState.Error(
-                message = "请先在设置中启用 AI 功能并保存 API Key",
+                message = "请先在设置中启用 AI 功能并保存 ${provider.displayName} API Key",
                 kind = AiErrorKind.MISSING_KEY
             )
             return
@@ -284,10 +375,10 @@ class AiAssistantCoordinator(
         _briefingState.value = AiBriefingState.Loading(scopeLabel = scopeLabel)
 
         briefingJob = scope.launch {
-            val apiKey = store.readDecryptedApiKey()
+            val apiKey = store.readDecryptedApiKey(provider)
             if (apiKey.isNullOrBlank()) {
                 _briefingState.value = AiBriefingState.Error(
-                    message = "无法读取本地加密密钥，请前往设置重新填写 API Key",
+                    message = "无法读取本地加密密钥，请前往设置重新填写 ${provider.displayName} API Key",
                     kind = AiErrorKind.MISSING_KEY
                 )
                 return@launch
@@ -302,15 +393,16 @@ class AiAssistantCoordinator(
                 snap to builtPrompt
             }
             try {
-                val res = client.generateContent(
+                val res = gatewayClient.generateContent(
+                    provider = provider,
                     apiKey = apiKey,
                     systemInstruction = AnalyticsAiInsightsEngine.ANALYTICS_ATTRIBUTION_SYSTEM_INSTRUCTION,
                     userPrompt = prompt,
                     thinkingLevel = AiThinkingLevel.LOW,
                     maxOutputTokens = 1024
                 )
-                val updatedStats = store.recordCall(succeeded = true, usage = res.usage)
-                _settingsState.update { it.copy(usageStats = updatedStats) }
+                val updatedStats = store.recordCall(succeeded = true, usage = res.usage, provider = provider)
+                applyUpdatedUsageStats(provider, updatedStats)
                 _briefingState.value = AiBriefingState.Success(
                     markdown = res.text,
                     scopeSignature = scopeSignature,
@@ -326,13 +418,13 @@ class AiAssistantCoordinator(
                 }
                 throw e
             } catch (e: GeminiApiException) {
-                recordFailureIfDispatched(e.kind, e.usage)
+                recordFailureIfDispatched(provider, e.kind, e.usage)
                 _briefingState.value = AiBriefingState.Error(
                     message = e.message,
                     kind = e.kind
                 )
             } catch (e: Exception) {
-                recordFailureIfDispatched(AiErrorKind.UNKNOWN, null)
+                recordFailureIfDispatched(provider, AiErrorKind.UNKNOWN, null)
                 _briefingState.value = AiBriefingState.Error(
                     message = e.message ?: "生成归因简报失败，请稍后重试",
                     kind = AiErrorKind.UNKNOWN
@@ -368,6 +460,7 @@ class AiAssistantCoordinator(
         if (rawQuestion.isEmpty()) return
 
         val settings = _settingsState.value
+        val provider = settings.selectedProvider
         val scopeSignature = AiSanitizerAndQueryEngine.buildAnalyticsScopeSignature(analyticsState)
         if (!settings.enabled || !settings.hasApiKey) {
             val msgId = ++qaMessageSeq
@@ -378,7 +471,7 @@ class AiAssistantCoordinator(
                     messages = cleaned + AnalyticsQaMessage(
                         id = msgId,
                         question = rawQuestion,
-                        errorMessage = "请先在设置中启用 AI 功能并保存 API Key"
+                        errorMessage = "请先在设置中启用 AI 功能并保存 ${provider.displayName} API Key"
                     ),
                     scopeSignature = scopeSignature,
                     isStale = false
@@ -432,12 +525,12 @@ class AiAssistantCoordinator(
         }
 
         qaJob = scope.launch {
-            val apiKey = store.readDecryptedApiKey()
+            val apiKey = store.readDecryptedApiKey(provider)
             if (apiKey.isNullOrBlank()) {
                 updateQaMessage(msgId) {
                     it.copy(
                         isLoading = false,
-                        errorMessage = "无法读取本地加密密钥，请前往设置重新填写 API Key"
+                        errorMessage = "无法读取本地加密密钥，请前往设置重新填写 ${provider.displayName} API Key"
                     )
                 }
                 return@launch
@@ -456,15 +549,16 @@ class AiAssistantCoordinator(
                 )
             }
             try {
-                val res = client.generateContent(
+                val res = gatewayClient.generateContent(
+                    provider = provider,
                     apiKey = apiKey,
                     systemInstruction = AnalyticsAiInsightsEngine.ANALYTICS_FOLLOWUP_SYSTEM_INSTRUCTION,
                     userPrompt = prompt,
                     thinkingLevel = AiThinkingLevel.LOW,
                     maxOutputTokens = 768
                 )
-                val updatedStats = store.recordCall(succeeded = true, usage = res.usage)
-                _settingsState.update { it.copy(usageStats = updatedStats) }
+                val updatedStats = store.recordCall(succeeded = true, usage = res.usage, provider = provider)
+                applyUpdatedUsageStats(provider, updatedStats)
                 updateQaMessage(msgId) {
                     it.copy(
                         isLoading = false,
@@ -479,7 +573,7 @@ class AiAssistantCoordinator(
                 }
                 throw e
             } catch (e: GeminiApiException) {
-                recordFailureIfDispatched(e.kind, e.usage)
+                recordFailureIfDispatched(provider, e.kind, e.usage)
                 updateQaMessage(msgId) {
                     it.copy(
                         isLoading = false,
@@ -487,7 +581,7 @@ class AiAssistantCoordinator(
                     )
                 }
             } catch (e: Exception) {
-                recordFailureIfDispatched(AiErrorKind.UNKNOWN, null)
+                recordFailureIfDispatched(provider, AiErrorKind.UNKNOWN, null)
                 updateQaMessage(msgId) {
                     it.copy(
                         isLoading = false,
@@ -522,6 +616,8 @@ class AiAssistantCoordinator(
         }
     }
 
+    // ---------- Legacy NL Query Sheet (kept intact for compatibility) ----------
+
     fun openNlQuerySheet() {
         _nlQueryState.update { it.copy(isSheetOpen = true) }
     }
@@ -545,11 +641,12 @@ class AiAssistantCoordinator(
         _nlQueryState.update { it.copy(queryText = rawQuery) }
 
         val settings = _settingsState.value
+        val provider = settings.selectedProvider
         if (!settings.enabled || !settings.hasApiKey) {
             _nlQueryState.update {
                 it.copy(
                     phase = NlQueryPhase.Error(
-                        message = "请先在设置中启用 AI 功能并保存 API Key",
+                        message = "请先在设置中启用 AI 功能并保存 ${provider.displayName} API Key",
                         kind = AiErrorKind.MISSING_KEY
                     )
                 )
@@ -571,12 +668,12 @@ class AiAssistantCoordinator(
         nlQueryJob?.cancel()
         _nlQueryState.update { it.copy(phase = NlQueryPhase.Loading) }
         nlQueryJob = scope.launch {
-            val apiKey = store.readDecryptedApiKey()
+            val apiKey = store.readDecryptedApiKey(provider)
             if (apiKey.isNullOrBlank()) {
                 _nlQueryState.update {
                     it.copy(
                         phase = NlQueryPhase.Error(
-                            message = "无法读取本地加密密钥，请前往设置重新填写 API Key",
+                            message = "无法读取本地加密密钥，请前往设置重新填写 ${provider.displayName} API Key",
                             kind = AiErrorKind.MISSING_KEY
                         )
                     )
@@ -592,7 +689,8 @@ class AiAssistantCoordinator(
                 nowMs = nowMs
             )
             try {
-                val res = client.generateContent(
+                val res = gatewayClient.generateContent(
+                    provider = provider,
                     apiKey = apiKey,
                     systemInstruction = AiSanitizerAndQueryEngine.NL_QUERY_SYSTEM_INSTRUCTION,
                     userPrompt = prompt,
@@ -600,10 +698,14 @@ class AiAssistantCoordinator(
                     maxOutputTokens = 512,
                     jsonOutput = true
                 )
-                val updatedStats = store.recordCall(succeeded = true, usage = res.usage)
-                _settingsState.update { it.copy(usageStats = updatedStats) }
+                val updatedStats = store.recordCall(succeeded = true, usage = res.usage, provider = provider)
+                applyUpdatedUsageStats(provider, updatedStats)
 
-                val parsed = AiSanitizerAndQueryEngine.parseNlQueryResponse(res.text)
+                val parsed = AiSanitizerAndQueryEngine.parseNlQueryResponse(
+                    rawText = res.text,
+                    rawUserQuery = rawQuery,
+                    nowMs = nowMs
+                )
                 parsed.fold(
                     onSuccess = { payload ->
                         val matched = if (payload.intent.hasFilterCriteria) {
@@ -651,7 +753,7 @@ class AiAssistantCoordinator(
                 }
                 throw e
             } catch (e: GeminiApiException) {
-                recordFailureIfDispatched(e.kind, e.usage)
+                recordFailureIfDispatched(provider, e.kind, e.usage)
                 _nlQueryState.update {
                     it.copy(
                         phase = NlQueryPhase.Error(
@@ -661,7 +763,7 @@ class AiAssistantCoordinator(
                     )
                 }
             } catch (e: Exception) {
-                recordFailureIfDispatched(AiErrorKind.UNKNOWN, null)
+                recordFailureIfDispatched(provider, AiErrorKind.UNKNOWN, null)
                 _nlQueryState.update {
                     it.copy(
                         phase = NlQueryPhase.Error(
@@ -682,6 +784,211 @@ class AiAssistantCoordinator(
         }
     }
 
+    // ---------- Unified Center AI Hub ----------
+
+    fun updateAiHubInput(text: String) {
+        _aiHubState.update { it.copy(inputText = text) }
+    }
+
+    fun submitAiHubCommand(
+        queryOverride: String? = null,
+        pendingOrders: List<OrderItem>,
+        shippedOrders: List<OrderItem>,
+        currentTab: OrderTab,
+        currentScopeLabel: String,
+        defaultPhoneTail: String
+    ) {
+        val rawQuery = (queryOverride ?: _aiHubState.value.inputText).trim()
+        if (rawQuery.isEmpty()) return
+
+        val settings = _settingsState.value
+        val provider = settings.selectedProvider
+        val entryId = ++aiHubEntrySeq
+
+        if (!settings.enabled || !settings.hasApiKey) {
+            _aiHubState.update { state ->
+                state.copy(
+                    inputText = if (queryOverride == null) "" else state.inputText,
+                    entries = state.entries + AiHubEntry(
+                        id = entryId,
+                        originalQuery = rawQuery,
+                        errorMessage = "请先在设置中启用 AI 功能并保存 ${provider.displayName} API Key",
+                        provider = provider
+                    )
+                )
+            }
+            return
+        }
+
+        aiHubJob?.cancel()
+        _aiHubState.update { state ->
+            state.copy(
+                inputText = if (queryOverride == null) "" else state.inputText,
+                isBusy = true,
+                entries = state.entries.filterNot { it.isLoading } + AiHubEntry(
+                    id = entryId,
+                    originalQuery = rawQuery,
+                    isLoading = true,
+                    provider = provider
+                )
+            )
+        }
+
+        val currentTabLabel = if (currentTab == OrderTab.PENDING_SHIPMENT) "待发货" else "近两天已发货"
+        aiHubJob = scope.launch {
+            val apiKey = store.readDecryptedApiKey(provider)
+            if (apiKey.isNullOrBlank()) {
+                updateHubEntry(entryId) {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = "无法读取本地加密密钥，请前往设置重新填写 ${provider.displayName} API Key"
+                    )
+                }
+                _aiHubState.update { it.copy(isBusy = false) }
+                return@launch
+            }
+
+            val nowMs = System.currentTimeMillis()
+            val prompt = AiSanitizerAndQueryEngine.buildAiHubCommandPrompt(
+                userQuery = rawQuery,
+                currentTabLabel = currentTabLabel,
+                currentScopeLabel = currentScopeLabel,
+                defaultPhoneTail = defaultPhoneTail,
+                pendingOrders = pendingOrders,
+                shippedOrders = shippedOrders,
+                nowMs = nowMs
+            )
+
+            try {
+                val res = gatewayClient.generateContent(
+                    provider = provider,
+                    apiKey = apiKey,
+                    systemInstruction = AiSanitizerAndQueryEngine.AI_HUB_SYSTEM_INSTRUCTION,
+                    userPrompt = prompt,
+                    thinkingLevel = AiThinkingLevel.MINIMAL,
+                    maxOutputTokens = 640,
+                    jsonOutput = true
+                )
+                val updatedStats = store.recordCall(succeeded = true, usage = res.usage, provider = provider)
+                applyUpdatedUsageStats(provider, updatedStats)
+
+                val parsed = AiSanitizerAndQueryEngine.parseAiHubCommandResponse(
+                    rawText = res.text,
+                    rawUserQuery = rawQuery,
+                    nowMs = nowMs
+                )
+                parsed.fold(
+                    onSuccess = { cmd ->
+                        val pendingMatches = if (cmd.intent.hasFilterCriteria) {
+                            AiSanitizerAndQueryEngine.applyIntentLocally(pendingOrders, cmd.intent, nowMs)
+                        } else {
+                            pendingOrders
+                        }
+                        val shippedMatches = if (cmd.intent.hasFilterCriteria) {
+                            AiSanitizerAndQueryEngine.applyIntentLocally(shippedOrders, cmd.intent, nowMs)
+                        } else {
+                            shippedOrders
+                        }
+                        val activeMatches = when (cmd.actionType) {
+                            AiHubActionType.BATCH_TRACK_LOGISTICS -> {
+                                when (cmd.targetTab) {
+                                    AiHubTargetTab.PENDING_SHIPMENT -> pendingMatches
+                                    AiHubTargetTab.BOTH -> (shippedMatches + pendingMatches).distinctBy { it.id.ifBlank { it.orderNo } }
+                                    else -> shippedMatches
+                                }
+                            }
+                            AiHubActionType.SEARCH_ORDERS -> {
+                                when (cmd.targetTab) {
+                                    AiHubTargetTab.PENDING_SHIPMENT -> pendingMatches
+                                    AiHubTargetTab.RECENT_SHIPPED -> shippedMatches
+                                    AiHubTargetTab.CURRENT -> if (currentTab == OrderTab.PENDING_SHIPMENT) pendingMatches else shippedMatches
+                                    AiHubTargetTab.BOTH -> pendingMatches + shippedMatches
+                                }
+                            }
+                            else -> emptyList()
+                        }
+                        val chips = AiSanitizerAndQueryEngine.buildFilterChips(cmd.intent)
+                        updateHubEntry(entryId) {
+                            it.copy(
+                                isLoading = false,
+                                errorMessage = null,
+                                actionType = cmd.actionType,
+                                targetTab = cmd.targetTab,
+                                answerMarkdown = cmd.answerMarkdown,
+                                orderIntent = cmd.intent,
+                                filterChips = chips,
+                                matchedPendingOrders = pendingMatches,
+                                matchedShippedOrders = shippedMatches,
+                                matchedOrders = activeMatches,
+                                matchedTotalAmount = activeMatches.sumOf { o -> o.price },
+                                phoneTailOverride = cmd.phoneTailOverride,
+                                analyticsRequest = cmd.analyticsRequest,
+                                provider = provider,
+                                totalTokens = res.usage.totalTokens
+                            )
+                        }
+                    },
+                    onFailure = {
+                        updateHubEntry(entryId) {
+                            it.copy(
+                                isLoading = false,
+                                errorMessage = "AI 返回的指令结构无法识别，请换一种更简短的说法重试"
+                            )
+                        }
+                    }
+                )
+            } catch (e: CancellationException) {
+                _aiHubState.update { state ->
+                    state.copy(
+                        isBusy = false,
+                        entries = state.entries.filterNot { it.id == entryId && it.isLoading }
+                    )
+                }
+                throw e
+            } catch (e: GeminiApiException) {
+                recordFailureIfDispatched(provider, e.kind, e.usage)
+                updateHubEntry(entryId) {
+                    it.copy(isLoading = false, errorMessage = e.message)
+                }
+            } catch (e: Exception) {
+                recordFailureIfDispatched(provider, AiErrorKind.UNKNOWN, null)
+                updateHubEntry(entryId) {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = e.message ?: "指令解析失败，请稍后重试"
+                    )
+                }
+            } finally {
+                _aiHubState.update { it.copy(isBusy = false) }
+            }
+        }
+    }
+
+    fun cancelAiHubCommand() {
+        aiHubJob?.cancel()
+        aiHubJob = null
+        _aiHubState.update { state ->
+            state.copy(
+                isBusy = false,
+                entries = state.entries.filterNot { it.isLoading }
+            )
+        }
+    }
+
+    fun clearAiHubHistory() {
+        aiHubJob?.cancel()
+        aiHubJob = null
+        _aiHubState.value = AiHubUiState()
+    }
+
+    private fun updateHubEntry(id: Long, transform: (AiHubEntry) -> AiHubEntry) {
+        _aiHubState.update { state ->
+            state.copy(
+                entries = state.entries.map { if (it.id == id) transform(it) else it }
+            )
+        }
+    }
+
     fun applyFilterFromResult(result: NlOrderQueryResult) {
         if (!result.intent.hasFilterCriteria) return
         _activeOrderFilter.value = ActiveAiOrderFilter(
@@ -692,14 +999,27 @@ class AiAssistantCoordinator(
         _nlQueryState.update { it.copy(isSheetOpen = false) }
     }
 
+    fun applyFilterFromHubEntry(entry: AiHubEntry) {
+        if (!entry.orderIntent.hasFilterCriteria) return
+        _activeOrderFilter.value = ActiveAiOrderFilter(
+            querySummary = entry.originalQuery.take(24),
+            intent = entry.orderIntent,
+            chips = entry.filterChips
+        )
+    }
+
     fun clearActiveOrderFilter() {
         _activeOrderFilter.value = null
     }
 
-    private suspend fun recordFailureIfDispatched(kind: AiErrorKind, usage: AiCallUsageMetadata?) {
+    private suspend fun recordFailureIfDispatched(
+        provider: AiProvider,
+        kind: AiErrorKind,
+        usage: AiCallUsageMetadata?
+    ) {
         if (kind == AiErrorKind.MISSING_KEY || kind == AiErrorKind.EMPTY_DATA) return
-        val updatedStats = store.recordCall(succeeded = false, usage = usage)
-        _settingsState.update { it.copy(usageStats = updatedStats) }
+        val updatedStats = store.recordCall(succeeded = false, usage = usage, provider = provider)
+        applyUpdatedUsageStats(provider, updatedStats)
     }
 
     private fun cancelAllAiRequests() {
@@ -707,5 +1027,6 @@ class AiAssistantCoordinator(
         briefingJob?.cancel()
         qaJob?.cancel()
         nlQueryJob?.cancel()
+        aiHubJob?.cancel()
     }
 }

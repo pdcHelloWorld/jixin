@@ -34,6 +34,7 @@ import com.example.model.BatchQueryOutcome
 import com.example.model.BatchTimePreset
 import com.example.model.BatchTrackingTab
 import com.example.model.ChangelogUiState
+import com.example.model.ChinaProvinces
 import com.example.model.GitHubReleaseInfo
 import com.example.model.InlineTrackingState
 import com.example.model.LogisticsState
@@ -89,6 +90,7 @@ data class OrdersUiState(
     val activeSilentEngineRequest: ActiveSilentEngineRequest? = null,
     val orderDetailState: OrderDetailUiState = OrderDetailUiState.Closed,
     val trackingPhoneTail: String = TrackingSettings.DEFAULT_CHINA_POST_PHONE_TAIL,
+    val batchPhoneTailOverride: String? = null,
     val appUpdateState: AppUpdateState = AppUpdateState.Idle,
     val preferUpdateMirror: Boolean = true,
     val checkBetaUpdates: Boolean = false,
@@ -96,6 +98,8 @@ data class OrdersUiState(
     val selectedShippedOrderKeys: Set<String> = emptySet(),
     val shippedSelectionAnchorKey: String? = null
 ) {
+    val effectiveBatchPhoneTail: String
+        get() = batchPhoneTailOverride?.takeIf { it.length == 4 } ?: trackingPhoneTail
     val selectedShippedCount: Int
         get() = selectedShippedOrderKeys.size
 
@@ -200,13 +204,17 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
 
     private val aiCoordinator = AiAssistantCoordinator(
         store = AiPreferencesStore(application.applicationContext),
-        client = GeminiDirectClient(apiClient.baseClient),
+        gatewayClient = com.example.data.AiGatewayClient(
+            geminiClient = GeminiDirectClient(apiClient.baseClient),
+            qiniuClient = com.example.data.QiniuChatClient(apiClient.baseClient)
+        ),
         scope = viewModelScope
     )
     val aiSettingsState: StateFlow<AiSettingsState> = aiCoordinator.settingsState
     val aiBriefingState: StateFlow<AiBriefingState> = aiCoordinator.briefingState
     val analyticsQaState: StateFlow<AnalyticsQaUiState> = aiCoordinator.analyticsQaState
     val nlQueryState: StateFlow<NlOrderQueryUiState> = aiCoordinator.nlQueryState
+    val aiHubState: StateFlow<com.example.model.AiHubUiState> = aiCoordinator.aiHubState
     val activeAiOrderFilter: StateFlow<ActiveAiOrderFilter?> = aiCoordinator.activeOrderFilter
 
     private var activeFetchJob: Job? = null
@@ -534,6 +542,8 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setAiEnabled(enabled: Boolean) = aiCoordinator.setAiEnabled(enabled)
 
+    fun selectAiProvider(provider: com.example.model.AiProvider) = aiCoordinator.selectProvider(provider)
+
     fun saveAiApiKey(rawKey: String) = aiCoordinator.saveApiKey(rawKey)
 
     fun clearAiApiKey() = aiCoordinator.clearApiKey()
@@ -541,6 +551,73 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
     fun testAiConnection() = aiCoordinator.testConnection()
 
     fun resetAiUsageStats() = aiCoordinator.resetUsageStats()
+
+    fun updateAiHubInput(text: String) = aiCoordinator.updateAiHubInput(text)
+
+    fun submitAiHubCommand(queryOverride: String? = null) {
+        val state = _uiState.value
+        val scopeLabel = if (state.selectedProvinceScope == ProvinceScope.GUANGDONG) "广东和广西" else "非广东和广西"
+        val pendingOrders = state.rawOrdersByTab[OrderTab.PENDING_SHIPMENT].orEmpty()
+        val shippedOrders = state.rawOrdersByTab[OrderTab.RECENT_SHIPPED].orEmpty()
+        aiCoordinator.submitAiHubCommand(
+            queryOverride = queryOverride,
+            pendingOrders = pendingOrders,
+            shippedOrders = shippedOrders,
+            currentTab = state.selectedTab,
+            currentScopeLabel = scopeLabel,
+            defaultPhoneTail = state.trackingPhoneTail
+        )
+    }
+
+    fun cancelAiHubCommand() = aiCoordinator.cancelAiHubCommand()
+
+    fun clearAiHubHistory() = aiCoordinator.clearAiHubHistory()
+
+    fun applyAiHubOrderFilter(entry: com.example.model.AiHubEntry, targetTab: OrderTab) {
+        aiCoordinator.applyFilterFromHubEntry(entry)
+        selectTab(targetTab)
+    }
+
+    fun launchBatchTrackingFromAiHub(
+        orders: List<OrderItem>,
+        phoneTailOverride: String?
+    ): Boolean {
+        if (orders.isEmpty()) return false
+        val validTail = phoneTailOverride?.filter { it.isDigit() }?.takeIf { it.length == 4 }
+        val scope = _uiState.value.selectedProvinceScope
+        _uiState.update { it.copy(batchPhoneTailOverride = validTail) }
+        batchCoordinator.startBatchFromSelectedOrders(
+            selectedOrders = orders,
+            provinceScope = scope
+        )
+        return true
+    }
+
+    fun clearBatchPhoneTailOverride() {
+        if (_uiState.value.batchPhoneTailOverride != null) {
+            _uiState.update { it.copy(batchPhoneTailOverride = null) }
+        }
+    }
+
+    fun prepareAnalyticsFromAiHub(request: com.example.model.AiHubAnalyticsRequest) {
+        val regionFilter = when (request.regionScope) {
+            com.example.model.NlProvinceScopeIntent.ALL -> AnalyticsRegionFilter.All
+            com.example.model.NlProvinceScopeIntent.GUANGDONG_GUANGXI -> AnalyticsRegionFilter.Guangdong
+            com.example.model.NlProvinceScopeIntent.NON_GUANGDONG_GUANGXI -> AnalyticsRegionFilter.NonGuangdong
+            com.example.model.NlProvinceScopeIntent.SPECIFIC -> {
+                if (request.specificProvinces.isNotEmpty()) {
+                    AnalyticsRegionFilter.SpecificProvinces(
+                        request.specificProvinces.map { ChinaProvinces.normalize(it) }.toSet()
+                    )
+                } else {
+                    analyticsUiState.value.selectedRegion
+                }
+            }
+            com.example.model.NlProvinceScopeIntent.KEEP -> analyticsUiState.value.selectedRegion
+        }
+        analyticsCoordinator.selectRegionFilter(regionFilter)
+        analyticsCoordinator.selectTimePreset(request.preset)
+    }
 
     fun generateAnalyticsAiBriefing() {
         val state = analyticsUiState.value
@@ -1984,7 +2061,9 @@ class OrderViewModel(application: Application) : AndroidViewModel(application) {
                     val provFiltered = orders.filter {
                         OrderJsonParser.matchesProvinceScope(it.province, provinceScope)
                     }
-                    if (aiOrderFilter.intent.dateRange == com.example.model.NlDateRangeIntent.NONE) {
+                    if (aiOrderFilter.intent.dateRange == com.example.model.NlDateRangeIntent.NONE &&
+                        !aiOrderFilter.intent.hasExplicitTimeBounds
+                    ) {
                         TimeFilterUtils.applyTimeFilter(provFiltered, timeFilter)
                     } else {
                         provFiltered

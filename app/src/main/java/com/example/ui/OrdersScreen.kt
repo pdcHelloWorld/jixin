@@ -152,6 +152,7 @@ fun OrdersScreen(
     val analyticsQaState by viewModel.analyticsQaState.collectAsStateWithLifecycle()
     val nlQueryState by viewModel.nlQueryState.collectAsStateWithLifecycle()
     val activeAiOrderFilter by viewModel.activeAiOrderFilter.collectAsStateWithLifecycle()
+    val aiHubState by viewModel.aiHubState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -159,10 +160,43 @@ fun OrdersScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val searchFocusRequester = remember { FocusRequester() }
+    var isAiHubActive by remember { mutableStateOf(false) }
     var showBatchTrackingScreen by remember { mutableStateOf(false) }
     var showAnalyticsScreen by remember { mutableStateOf(false) }
+    var showAnalyticsFromAiHub by remember { mutableStateOf(false) }
+    var pendingAutoBriefingFromAiHub by remember { mutableStateOf(false) }
     var showChangelogScreen by remember { mutableStateOf(false) }
     var activeManualTrackingQuery by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(aiSettingsState.enabled) {
+        if (!aiSettingsState.enabled) {
+            isAiHubActive = false
+        }
+    }
+
+    LaunchedEffect(
+        pendingAutoBriefingFromAiHub,
+        analyticsUiState.isLoading,
+        analyticsUiState.summary.orderCount,
+        showAnalyticsFromAiHub
+    ) {
+        if (pendingAutoBriefingFromAiHub &&
+            showAnalyticsFromAiHub &&
+            !analyticsUiState.isLoading &&
+            analyticsUiState.summary.orderCount > 0 &&
+            aiSettingsState.isReadyForRequests
+        ) {
+            pendingAutoBriefingFromAiHub = false
+            viewModel.generateAnalyticsAiBriefing()
+        }
+    }
+
+    BackHandler(
+        enabled = isAiHubActive && !showBatchTrackingScreen && !showAnalyticsFromAiHub &&
+            uiState.orderDetailState is OrderDetailUiState.Closed && !uiState.showAccountSheet
+    ) {
+        isAiHubActive = false
+    }
 
     BackHandler(enabled = uiState.isShippedSelectionMode && !showBatchTrackingScreen &&
         uiState.orderDetailState is OrderDetailUiState.Closed && !uiState.showAccountSheet) {
@@ -614,6 +648,39 @@ fun OrdersScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
+            if (isAiHubActive && aiSettingsState.enabled) {
+                AiHubScreen(
+                    hubState = aiHubState,
+                    aiSettingsState = aiSettingsState,
+                    defaultPhoneTail = uiState.trackingPhoneTail,
+                    pendingLoadedCount = uiState.rawOrdersByTab[OrderTab.PENDING_SHIPMENT]?.size ?: 0,
+                    shippedLoadedCount = uiState.rawOrdersByTab[OrderTab.RECENT_SHIPPED]?.size ?: 0,
+                    onInputChange = viewModel::updateAiHubInput,
+                    onSubmitCommand = viewModel::submitAiHubCommand,
+                    onCancelCommand = viewModel::cancelAiHubCommand,
+                    onClearHistory = viewModel::clearAiHubHistory,
+                    onOpenSettings = viewModel::openAccountSheet,
+                    onApplyOrderFilter = { entry, targetTab ->
+                        viewModel.applyAiHubOrderFilter(entry, targetTab)
+                        isAiHubActive = false
+                        val targetPage = orderTabs.indexOf(targetTab).coerceAtLeast(0)
+                        scope.launch {
+                            pagerState.animateScrollToPage(targetPage)
+                        }
+                    },
+                    onLaunchBatchTracking = { orders, phoneTailOverride ->
+                        if (viewModel.launchBatchTrackingFromAiHub(orders, phoneTailOverride)) {
+                            showBatchTrackingScreen = true
+                        }
+                    },
+                    onOpenAnalytics = { request ->
+                        viewModel.prepareAnalyticsFromAiHub(request)
+                        pendingAutoBriefingFromAiHub = request.autoGenerateBriefing
+                        showAnalyticsFromAiHub = true
+                        viewModel.ensureAnalyticsLoaded()
+                    }
+                )
+            } else {
             Column(
                 modifier = Modifier.fillMaxSize(),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -650,6 +717,7 @@ fun OrdersScreen(
                     onSelectPreset = viewModel::selectTimePreset,
                     onResetTimeFilter = viewModel::resetTimeFilter,
                     onBatchTrackingClick = {
+                        viewModel.clearBatchPhoneTailOverride()
                         viewModel.prepareBatchTrackingScreen()
                         showBatchTrackingScreen = true
                     },
@@ -659,15 +727,17 @@ fun OrdersScreen(
                         }
                     },
                     onAccountClick = viewModel::openAccountSheet,
-                    refreshEnabled = !uiState.isShippedSelectionMode,
-                    showAiQueryButton = aiSettingsState.isReadyForRequests,
-                    onAiQueryClick = viewModel::openAiOrderQuerySheet
+                    refreshEnabled = !uiState.isShippedSelectionMode
                 )
 
                 activeAiOrderFilter?.let { filter ->
                     ActiveAiFilterBanner(
                         filter = filter,
-                        onReopenSheet = viewModel::openAiOrderQuerySheet,
+                        onReopenSheet = {
+                            if (aiSettingsState.enabled) {
+                                isAiHubActive = true
+                            }
+                        },
                         onClear = viewModel::clearActiveAiOrderFilter,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
                     )
@@ -1105,6 +1175,7 @@ fun OrdersScreen(
                     }
                 }
             }
+            }
         }
             }
         }
@@ -1125,7 +1196,7 @@ fun OrdersScreen(
         // Unified, single-instance warm China Post engine shared by Home Sheet and Batch Tracking
         UnifiedSilentChinaPostEngine(
             activeTrackingNumber = uiState.activeSilentEngineRequest?.trackingNumber,
-            phoneTail = uiState.trackingPhoneTail,
+            phoneTail = uiState.effectiveBatchPhoneTail,
             requestNonce = uiState.activeSilentEngineRequest?.nonce ?: 0,
             forceFullReload = uiState.activeSilentEngineRequest?.forceFullReload ?: false,
             onProgress = viewModel::onSilentEngineProgress,
@@ -1146,12 +1217,28 @@ fun OrdersScreen(
             FloatingLiquidOrderTabBar(
                 backdrop = ordersPageBackdrop,
                 selectedTab = uiState.selectedTab,
+                showAiHubTab = aiSettingsState.enabled,
+                isAiHubSelected = isAiHubActive,
                 tabPositionProvider = {
-                    (pagerState.currentPage + pagerState.currentPageOffsetFraction)
-                        .coerceIn(0f, (orderTabs.size - 1).toFloat())
+                    when {
+                        aiSettingsState.enabled && isAiHubActive -> 1f
+                        aiSettingsState.enabled -> {
+                            val rawPos = pagerState.currentPage + pagerState.currentPageOffsetFraction
+                            if (rawPos < 0.5f) 0f else 2f
+                        }
+                        else -> (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+                            .coerceIn(0f, (orderTabs.size - 1).toFloat())
+                    }
                 },
                 tabCounts = uiState.tabCounts,
+                onSelectAiHub = {
+                    if (aiSettingsState.enabled) {
+                        hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        isAiHubActive = true
+                    }
+                },
                 onSelectTab = { tab ->
+                    isAiHubActive = false
                     viewModel.selectTab(tab)
                     val targetPage = orderTabs.indexOf(tab).coerceAtLeast(0)
                     if (pagerState.currentPage != targetPage || pagerState.currentPageOffsetFraction != 0f) {
@@ -1167,7 +1254,7 @@ fun OrdersScreen(
                     }
                 },
                 onDoubleTapActiveTab = { tab ->
-                    if (tab == latestSelectedTab) {
+                    if (!isAiHubActive && tab == latestSelectedTab) {
                         hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         launchScrollTabToTop(tab)
                     }
@@ -1201,6 +1288,7 @@ fun OrdersScreen(
                     viewModel.toggleSelectAllVisibleShipped()
                 },
                 onConfirmBatchTrack = {
+                    viewModel.clearBatchPhoneTailOverride()
                     if (viewModel.launchBatchTrackingForSelectedOrders()) {
                         showBatchTrackingScreen = true
                     }
@@ -1212,7 +1300,7 @@ fun OrdersScreen(
         val topJumpPadding = with(density) { listViewportTopPx.toDp() } + 8.dp
         val overlayNavBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         AnimatedVisibility(
-            visible = scrollJumpDirection == ScrollJumpDirection.UP_TO_NEWEST && uiState.filteredOrders.size > 1,
+            visible = !isAiHubActive && scrollJumpDirection == ScrollJumpDirection.UP_TO_NEWEST && uiState.filteredOrders.size > 1,
             enter = fadeIn(tween(160)) + scaleIn(initialScale = 0.88f, animationSpec = tween(160)),
             exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.88f, animationSpec = tween(140)),
             modifier = Modifier
@@ -1230,7 +1318,7 @@ fun OrdersScreen(
         }
 
         AnimatedVisibility(
-            visible = scrollJumpDirection == ScrollJumpDirection.DOWN_TO_OLDEST && uiState.filteredOrders.size > 1,
+            visible = !isAiHubActive && scrollJumpDirection == ScrollJumpDirection.DOWN_TO_OLDEST && uiState.filteredOrders.size > 1,
             enter = fadeIn(tween(160)) + scaleIn(initialScale = 0.88f, animationSpec = tween(160)),
             exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.88f, animationSpec = tween(140)),
             modifier = Modifier
@@ -1261,8 +1349,11 @@ fun OrdersScreen(
     ) {
         BatchTrackingScreen(
             state = batchUiState,
-            trackingPhoneTail = uiState.trackingPhoneTail,
-            onBack = { showBatchTrackingScreen = false },
+            trackingPhoneTail = uiState.effectiveBatchPhoneTail,
+            onBack = {
+                showBatchTrackingScreen = false
+                viewModel.clearBatchPhoneTailOverride()
+            },
             onSelectTimePreset = viewModel::selectBatchTimePreset,
             onApplyCustomTimeRange = viewModel::applyBatchCustomTimeRange,
             onDismissCustomTimeSheet = viewModel::dismissBatchCustomTimeSheet,
@@ -1356,6 +1447,7 @@ fun OrdersScreen(
                 }
             },
             onToggleAiEnabled = viewModel::setAiEnabled,
+            onSelectAiProvider = viewModel::selectAiProvider,
             onSaveAiApiKey = viewModel::saveAiApiKey,
             onClearAiApiKey = viewModel::clearAiApiKey,
             onTestAiConnection = viewModel::testAiConnection,
@@ -1373,9 +1465,9 @@ fun OrdersScreen(
         )
     }
 
-    // Secondary Screen (nested from Settings): Data Analytics ("数据分析")
+    // Secondary Screen (nested from Settings or launched from AI Hub): Data Analytics ("数据分析")
     AnimatedVisibility(
-        visible = uiState.showAccountSheet && showAnalyticsScreen,
+        visible = (uiState.showAccountSheet && showAnalyticsScreen) || showAnalyticsFromAiHub,
         enter = slideInHorizontally(
             initialOffsetX = { fullWidth -> fullWidth / 3 },
             animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)
@@ -1396,7 +1488,11 @@ fun OrdersScreen(
             onQaSubmit = viewModel::submitAnalyticsQa,
             onQaCancel = viewModel::cancelAnalyticsQa,
             onQaClear = viewModel::clearAnalyticsQa,
-            onBack = { showAnalyticsScreen = false },
+            onBack = {
+                showAnalyticsScreen = false
+                showAnalyticsFromAiHub = false
+                pendingAutoBriefingFromAiHub = false
+            },
             onEnsureLoaded = viewModel::ensureAnalyticsLoaded,
             onRefresh = viewModel::reloadAnalytics,
             onSelectTimePreset = viewModel::selectAnalyticsTimePreset,

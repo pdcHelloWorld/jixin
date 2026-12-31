@@ -605,4 +605,77 @@ object AppIcons {
             }
         }
     }
+
+    /**
+     * Clean, friendly AI little robot icon tailored for the center Liquid Glass tab bar slot.
+     */
+    val AiRobot: ImageVector by lazy {
+        roundedIcon("AiRobot") {
+            // Antenna stem & tip
+            iconPath {
+                moveTo(12f, 2.2f)
+                curveToRelative(-0.95f, 0f, -1.7f, 0.75f, -1.7f, 1.7f)
+                curveToRelative(0f, 0.65f, 0.36f, 1.21f, 0.9f, 1.49f)
+                verticalLineTo(7f)
+                horizontalLineToRelative(1.6f)
+                verticalLineTo(5.39f)
+                curveToRelative(0.54f, -0.28f, 0.9f, -0.84f, 0.9f, -1.49f)
+                curveToRelative(0f, -0.95f, -0.75f, -1.7f, -1.7f, -1.7f)
+                close()
+            }
+            // Side ear nodes
+            iconPath {
+                moveTo(3.2f, 11.4f)
+                horizontalLineTo(4.2f)
+                verticalLineToRelative(5.2f)
+                horizontalLineTo(3.2f)
+                curveToRelative(-0.85f, 0f, -1.5f, -0.65f, -1.5f, -1.5f)
+                verticalLineToRelative(-2.2f)
+                curveToRelative(0f, -0.85f, 0.65f, -1.5f, 1.5f, -1.5f)
+                close()
+                moveTo(20.8f, 11.4f)
+                curveToRelative(0.85f, 0f, 1.5f, 0.65f, 1.5f, 1.5f)
+                verticalLineToRelative(2.2f)
+                curveToRelative(0f, 0.85f, -0.65f, 1.5f, -1.5f, 1.5f)
+                horizontalLineToRelative(-1f)
+                verticalLineToRelative(-5.2f)
+                horizontalLineToRelative(1f)
+                close()
+            }
+            // Rounded robot head with punched-out visor window (even-odd)
+            iconPath(fillType = PathFillType.EvenOdd) {
+                moveTo(8.2f, 7f)
+                horizontalLineToRelative(7.6f)
+                curveToRelative(2.4f, 0f, 4.2f, 1.8f, 4.2f, 4.2f)
+                verticalLineToRelative(5.4f)
+                curveToRelative(0f, 2.4f, -1.8f, 4.2f, -4.2f, 4.2f)
+                horizontalLineTo(8.2f)
+                curveTo(5.8f, 20.8f, 4f, 19f, 4f, 16.6f)
+                verticalLineToRelative(-5.4f)
+                curveTo(4f, 8.8f, 5.8f, 7f, 8.2f, 7f)
+                close()
+                moveTo(8.5f, 10.6f)
+                curveToRelative(-1.2f, 0f, -2.1f, 0.9f, -2.1f, 2.1f)
+                verticalLineToRelative(2.4f)
+                curveToRelative(0f, 1.2f, 0.9f, 2.1f, 2.1f, 2.1f)
+                horizontalLineToRelative(7f)
+                curveToRelative(1.2f, 0f, 2.1f, -0.9f, 2.1f, -2.1f)
+                verticalLineToRelative(-2.4f)
+                curveToRelative(0f, -1.2f, -0.9f, -2.1f, -2.1f, -2.1f)
+                horizontalLineTo(8.5f)
+                close()
+            }
+            // Left & right bright eyes
+            iconPath {
+                moveTo(9.8f, 13.9f)
+                moveToRelative(-1.25f, 0f)
+                arcToRelative(1.25f, 1.25f, 0f, true, true, 2.5f, 0f)
+                arcToRelative(1.25f, 1.25f, 0f, true, true, -2.5f, 0f)
+                moveTo(14.2f, 13.9f)
+                moveToRelative(-1.25f, 0f)
+                arcToRelative(1.25f, 1.25f, 0f, true, true, 2.5f, 0f)
+                arcToRelative(1.25f, 1.25f, 0f, true, true, -2.5f, 0f)
+            }
+        }
+    }
 }

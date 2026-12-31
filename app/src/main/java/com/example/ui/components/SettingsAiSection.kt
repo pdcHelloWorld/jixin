@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.GeminiDirectClient
 import com.example.model.AiConnectionTestState
+import com.example.model.AiProvider
 import com.example.model.AiSettingsState
 import com.example.ui.theme.AppIcons
 import com.example.ui.theme.LocalYouxinColors
@@ -80,6 +81,7 @@ fun AiAssistantSettingsCard(
     onClearApiKey: () -> Unit,
     onTestConnection: () -> Unit,
     onResetUsageStats: () -> Unit,
+    onSelectProvider: (AiProvider) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val extColors = LocalYouxinColors.current
@@ -160,6 +162,7 @@ fun AiAssistantSettingsCard(
                     Spacer(modifier = Modifier.height(10.dp))
                     AiAssistantSettingsExpandedBody(
                         state = state,
+                        onSelectProvider = onSelectProvider,
                         onSaveApiKey = onSaveApiKey,
                         onClearApiKey = onClearApiKey,
                         onTestConnection = onTestConnection,
@@ -174,6 +177,7 @@ fun AiAssistantSettingsCard(
 @Composable
 private fun AiAssistantSettingsExpandedBody(
     state: AiSettingsState,
+    onSelectProvider: (AiProvider) -> Unit,
     onSaveApiKey: (String) -> Unit,
     onClearApiKey: () -> Unit,
     onTestConnection: () -> Unit,
@@ -181,14 +185,76 @@ private fun AiAssistantSettingsExpandedBody(
 ) {
     val extColors = LocalYouxinColors.current
     val haptic = LocalHapticFeedback.current
+    val provider = state.selectedProvider
+    val resetHourLabel = String.format(Locale.CHINA, "%02d:00", provider.resetHourBeijing)
 
-    var apiKeyDraft by remember { mutableStateOf("") }
-    var showApiKey by remember { mutableStateOf(false) }
+    var apiKeyDraft by remember(provider) { mutableStateOf("") }
+    var showApiKey by remember(provider) { mutableStateOf(false) }
     var showClearKeyDialog by remember { mutableStateOf(false) }
     var showResetStatsDialog by remember { mutableStateOf(false) }
 
     Text(
-        text = "仅直连 Google AI Studio · ${GeminiDirectClient.MODEL_ID}",
+        text = "服务商",
+        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    Spacer(modifier = Modifier.height(6.dp))
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        AiProvider.entries.forEach { item ->
+            val selected = item == provider
+            val tag = if (item == AiProvider.GOOGLE) "settings_ai_provider_google" else "settings_ai_provider_qiniu"
+            Surface(
+                onClick = {
+                    if (!selected) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelectProvider(item)
+                    }
+                },
+                shape = RoundedCornerShape(10.dp),
+                color = if (selected) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                } else {
+                    extColors.routeSurface
+                },
+                border = BorderStroke(
+                    width = if (selected) 1.2.dp else 0.7.dp,
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+                    } else {
+                        extColors.cardBorder
+                    }
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag(tag)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = item.displayName,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                        ),
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+
+    Spacer(modifier = Modifier.height(8.dp))
+
+    Text(
+        text = "${provider.endpointHint} · ${provider.modelId}",
         style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoCodeFontFamily),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         maxLines = 1,
@@ -270,7 +336,7 @@ private fun AiAssistantSettingsExpandedBody(
                 else stringResource(R.string.label_ai_api_key_input)
             )
         },
-        placeholder = { Text("AIza...") },
+        placeholder = { Text(provider.keyPlaceholder) },
         singleLine = true,
         shape = RoundedCornerShape(10.dp),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -440,7 +506,9 @@ private fun AiAssistantSettingsExpandedBody(
             .fillMaxWidth()
             .testTag("settings_ai_usage_stats_panel")
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
+        Column(
+            modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 10.dp)
+        ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -465,8 +533,6 @@ private fun AiAssistantSettingsExpandedBody(
                     )
                 }
             }
-
-            Spacer(modifier = Modifier.height(6.dp))
 
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -502,8 +568,8 @@ private fun AiAssistantSettingsExpandedBody(
                 }
                 "最近调用：${BeijingTime.formatShortDateMinute(ts)}" +
                     (if (resultTag.isNotEmpty()) "（$resultTag）" else "") +
-                    " · 每日 16:00 刷新"
-            } ?: "尚无调用记录 · 按北京时间每日 16:00 刷新"
+                    " · 每日 $resetHourLabel 刷新"
+            } ?: "尚无调用记录 · 按北京时间每日 $resetHourLabel 刷新"
 
             Text(
                 text = lastTimeText,

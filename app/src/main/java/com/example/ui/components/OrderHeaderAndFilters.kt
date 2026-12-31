@@ -84,6 +84,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -153,9 +155,7 @@ fun CollapsibleOrdersHeader(
     onRefreshClick: () -> Unit,
     onAccountClick: () -> Unit,
     modifier: Modifier = Modifier,
-    refreshEnabled: Boolean = true,
-    showAiQueryButton: Boolean = false,
-    onAiQueryClick: () -> Unit = {}
+    refreshEnabled: Boolean = true
 ) {
     val extColors = LocalYouxinColors.current
     val haptic = LocalHapticFeedback.current
@@ -580,8 +580,6 @@ fun CollapsibleOrdersHeader(
                     focusRequester = searchFocusRequester,
                     onQueryChange = onSearchQueryChange,
                     onClear = onClearSearch,
-                    showAiQueryButton = showAiQueryButton,
-                    onAiQueryClick = onAiQueryClick,
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
 
@@ -787,8 +785,10 @@ private fun ExpandedKpiCard(
 }
 
 /**
- * Floating Liquid Glass bottom tab capsule ("待发货" | "近两天已发货") with responsive sizing
- * so both tab labels and full order counts always display cleanly on compact and large screens alike.
+ * Floating Liquid Glass bottom tab capsule ("待发货" | [optional AI Robot] | "近两天已发货")
+ * with responsive sizing so tab labels and order counts display cleanly on all screens.
+ * When [showAiHubTab] is true, the center slot houses the AI Hub robot icon; swiping on the
+ * 2-page orders pager never passes through the AI Hub.
  */
 @Composable
 fun FloatingLiquidOrderTabBar(
@@ -798,26 +798,43 @@ fun FloatingLiquidOrderTabBar(
     tabCounts: Map<OrderTab, Int>,
     onSelectTab: (OrderTab) -> Unit,
     onDoubleTapActiveTab: (OrderTab) -> Unit = {},
+    showAiHubTab: Boolean = false,
+    isAiHubSelected: Boolean = false,
+    onSelectAiHub: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isDark = isSystemInDarkTheme()
-    val tabs = OrderTab.entries
-    val activeIndex = tabs.indexOf(selectedTab).coerceAtLeast(0)
+    val tabCount = if (showAiHubTab) 3 else 2
+    val activeIndex = when {
+        showAiHubTab && isAiHubSelected -> 1
+        showAiHubTab && selectedTab == OrderTab.RECENT_SHIPPED -> 2
+        showAiHubTab -> 0
+        selectedTab == OrderTab.RECENT_SHIPPED -> 1
+        else -> 0
+    }
+    val shippedTabIndex = if (showAiHubTab) 2 else 1
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val isCompactWidth = maxWidth < 360.dp
         val isUltraCompactWidth = maxWidth < 312.dp
 
         LiquidGlassBottomTabBar(
-            tabCount = tabs.size,
+            tabCount = tabCount,
             activeIndex = activeIndex,
             backdrop = backdrop,
             tabPositionProvider = tabPositionProvider,
             onSelectIndex = { index ->
-                tabs.getOrNull(index)?.let(onSelectTab)
+                when {
+                    index == 0 -> onSelectTab(OrderTab.PENDING_SHIPMENT)
+                    showAiHubTab && index == 1 -> onSelectAiHub()
+                    index == shippedTabIndex -> onSelectTab(OrderTab.RECENT_SHIPPED)
+                }
             },
             onDoubleTapActiveIndex = { index ->
-                tabs.getOrNull(index)?.let(onDoubleTapActiveTab)
+                when {
+                    index == 0 -> onDoubleTapActiveTab(OrderTab.PENDING_SHIPMENT)
+                    index == shippedTabIndex -> onDoubleTapActiveTab(OrderTab.RECENT_SHIPPED)
+                }
             }
         ) { livePosition ->
             FloatingOrderTabItem(
@@ -827,24 +844,92 @@ fun FloatingLiquidOrderTabBar(
                 tabIndex = 0,
                 livePosition = livePosition,
                 isDark = isDark,
-                isCompactWidth = isCompactWidth,
-                isUltraCompactWidth = isUltraCompactWidth,
+                isCompactWidth = isCompactWidth || showAiHubTab,
+                isUltraCompactWidth = isUltraCompactWidth || (showAiHubTab && isCompactWidth),
                 testTag = "tab_pending_shipment",
                 onSelect = { onSelectTab(OrderTab.PENDING_SHIPMENT) },
                 modifier = Modifier.weight(1f)
             )
+            if (showAiHubTab) {
+                FloatingAiHubTabItem(
+                    tabIndex = 1,
+                    livePosition = livePosition,
+                    isDark = isDark,
+                    onSelect = onSelectAiHub,
+                    modifier = Modifier.weight(1f)
+                )
+            }
             FloatingOrderTabItem(
                 title = stringResource(R.string.tab_recent_shipped),
                 count = tabCounts[OrderTab.RECENT_SHIPPED],
                 icon = AppIcons.LocalShipping,
-                tabIndex = 1,
+                tabIndex = shippedTabIndex,
                 livePosition = livePosition,
                 isDark = isDark,
-                isCompactWidth = isCompactWidth,
-                isUltraCompactWidth = isUltraCompactWidth,
+                isCompactWidth = isCompactWidth || showAiHubTab,
+                isUltraCompactWidth = isUltraCompactWidth || (showAiHubTab && isCompactWidth),
                 testTag = "tab_recent_shipped",
                 onSelect = { onSelectTab(OrderTab.RECENT_SHIPPED) },
                 modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun FloatingAiHubTabItem(
+    tabIndex: Int,
+    livePosition: Float,
+    isDark: Boolean,
+    onSelect: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val focus = (1f - abs(livePosition - tabIndex)).coerceIn(0f, 1f)
+    val activeContentColor = if (isDark) Color(0xFF7DD3FC) else MaterialTheme.colorScheme.primary
+    val inactiveContentColor = if (isDark) {
+        Color.White.copy(alpha = 0.84f)
+    } else {
+        Color(0xFF0F172A).copy(alpha = 0.82f)
+    }
+    val tint = lerpColor(inactiveContentColor, activeContentColor, focus)
+    val haloColor = if (isDark) {
+        Color(0xFF7DD3FC).copy(alpha = 0.16f + 0.10f * focus)
+    } else {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.08f + 0.08f * focus)
+    }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .fillMaxHeight()
+            .testTag("tab_ai_hub")
+            .semantics {
+                selected = focus > 0.5f
+                contentDescription = "AI 智能中心"
+            }
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(haloColor)
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+        ) {
+            Icon(
+                imageVector = AppIcons.AiRobot,
+                contentDescription = "AI 智能中心",
+                tint = tint,
+                modifier = Modifier.size(21.dp)
+            )
+            Text(
+                text = "AI",
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = if (focus > 0.5f) FontWeight.Bold else FontWeight.SemiBold,
+                    letterSpacing = 0.4.sp
+                ),
+                color = tint,
+                maxLines = 1
             )
         }
     }
@@ -969,8 +1054,6 @@ private fun OrderSearchBar(
     focusRequester: FocusRequester,
     onQueryChange: (String) -> Unit,
     onClear: () -> Unit,
-    showAiQueryButton: Boolean = false,
-    onAiQueryClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val extColors = LocalYouxinColors.current
@@ -1060,23 +1143,6 @@ private fun OrderSearchBar(
                             contentDescription = stringResource(R.string.action_clear_search),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-
-                if (showAiQueryButton) {
-                    IconButton(
-                        onClick = {
-                            focusManager.clearFocus()
-                            onAiQueryClick()
-                        },
-                        modifier = Modifier.testTag("open_ai_order_query_button")
-                    ) {
-                        Icon(
-                            imageVector = AppIcons.AutoFixHigh,
-                            contentDescription = stringResource(R.string.action_ai_query_orders),
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(19.dp)
                         )
                     }
                 }
