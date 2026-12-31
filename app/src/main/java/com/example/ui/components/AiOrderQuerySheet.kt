@@ -6,8 +6,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -44,11 +42,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -69,7 +70,7 @@ private val QUICK_QUERY_SUGGESTIONS = listOf(
     "在线填写按金额排"
 )
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AiOrderQueryBottomSheet(
     state: NlOrderQueryUiState,
@@ -207,9 +208,9 @@ fun AiOrderQueryBottomSheet(
             Spacer(modifier = Modifier.height(10.dp))
 
             // Quick Suggestion Chips
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+            WrappingChipRow(
+                horizontalSpacing = 8.dp,
+                verticalSpacing = 8.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 QUICK_QUERY_SUGGESTIONS.forEach { sample ->
@@ -327,9 +328,10 @@ fun AiOrderQueryBottomSheet(
 
                             if (result.filterChips.isNotEmpty()) {
                                 Spacer(modifier = Modifier.height(10.dp))
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                WrappingChipRow(
+                                    horizontalSpacing = 6.dp,
+                                    verticalSpacing = 6.dp,
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
                                     result.filterChips.forEach { chip ->
                                         Surface(
@@ -388,7 +390,6 @@ fun AiOrderQueryBottomSheet(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ActiveAiFilterBanner(
     filter: ActiveAiOrderFilter,
@@ -417,9 +418,9 @@ fun ActiveAiFilterBanner(
                 modifier = Modifier.size(16.dp)
             )
             Spacer(modifier = Modifier.width(6.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+            WrappingChipRow(
+                horizontalSpacing = 5.dp,
+                verticalSpacing = 4.dp,
                 modifier = Modifier
                     .weight(1f)
                     .clickable(onClick = onReopenSheet)
@@ -427,8 +428,7 @@ fun ActiveAiFilterBanner(
                 Text(
                     text = "AI 筛选",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.align(Alignment.CenterVertically)
+                    color = MaterialTheme.colorScheme.primary
                 )
                 filter.chips.take(4).forEach { chip ->
                     Surface(
@@ -456,6 +456,72 @@ fun ActiveAiFilterBanner(
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(18.dp)
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WrappingChipRow(
+    horizontalSpacing: Dp,
+    verticalSpacing: Dp,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    Layout(content = content, modifier = modifier) { measurables, constraints ->
+        val hGap = horizontalSpacing.roundToPx()
+        val vGap = verticalSpacing.roundToPx()
+        val maxWidth = if (constraints.hasBoundedWidth) constraints.maxWidth else Int.MAX_VALUE
+        val childConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+
+        val rows = ArrayList<MutableList<Placeable>>()
+        val rowHeights = ArrayList<Int>()
+        var currentRow = ArrayList<Placeable>()
+        var currentRowWidth = 0
+        var currentRowHeight = 0
+        var maxMeasuredWidth = 0
+
+        for (measurable in measurables) {
+            val placeable = measurable.measure(childConstraints)
+            val neededWidth = if (currentRow.isEmpty()) placeable.width else currentRowWidth + hGap + placeable.width
+            if (currentRow.isNotEmpty() && neededWidth > maxWidth) {
+                rows.add(currentRow)
+                rowHeights.add(currentRowHeight)
+                maxMeasuredWidth = maxOf(maxMeasuredWidth, currentRowWidth)
+                currentRow = ArrayList()
+                currentRowWidth = placeable.width
+                currentRowHeight = placeable.height
+            } else {
+                currentRowWidth = neededWidth
+                currentRowHeight = maxOf(currentRowHeight, placeable.height)
+            }
+            currentRow.add(placeable)
+        }
+        if (currentRow.isNotEmpty()) {
+            rows.add(currentRow)
+            rowHeights.add(currentRowHeight)
+            maxMeasuredWidth = maxOf(maxMeasuredWidth, currentRowWidth)
+        }
+
+        val totalHeight = rowHeights.sum() + (rowHeights.size - 1).coerceAtLeast(0) * vGap
+        val layoutWidth = if (constraints.hasBoundedWidth) {
+            maxMeasuredWidth.coerceIn(constraints.minWidth, constraints.maxWidth)
+        } else {
+            maxMeasuredWidth.coerceAtLeast(constraints.minWidth)
+        }
+        val layoutHeight = totalHeight.coerceIn(constraints.minHeight, constraints.maxHeight)
+
+        layout(layoutWidth, layoutHeight) {
+            var y = 0
+            rows.forEachIndexed { rowIndex, row ->
+                var x = 0
+                val rowHeight = rowHeights[rowIndex]
+                row.forEach { placeable ->
+                    val yOffset = (rowHeight - placeable.height) / 2
+                    placeable.placeRelative(x, y + yOffset)
+                    x += placeable.width + hGap
+                }
+                y += rowHeight + vGap
             }
         }
     }
