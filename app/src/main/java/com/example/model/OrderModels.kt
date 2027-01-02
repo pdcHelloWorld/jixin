@@ -3,6 +3,7 @@ package com.example.model
 import androidx.compose.runtime.Immutable
 
 enum class OrderTab {
+    PREPARING,
     PENDING_SHIPMENT,
     RECENT_SHIPPED
 }
@@ -49,7 +50,13 @@ data class OrderItem(
     val listLogisticsRawNote: String = "",
     val orderType: String = "",
     val orderTypeLabel: String = ""
-)
+) {
+    val isPreparing: Boolean
+        get() = isPending && !isShipped && com.example.data.OrderJsonParser.isPreparingStatus(statusName)
+
+    val isAwaitingShipment: Boolean
+        get() = isPending && !isShipped && !isPreparing
+}
 
 @Immutable
 data class ScanProgress(

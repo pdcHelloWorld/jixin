@@ -154,6 +154,8 @@ fun CollapsibleOrdersHeader(
     onBatchTrackingClick: () -> Unit,
     onRefreshClick: () -> Unit,
     onAccountClick: () -> Unit,
+    showAiQueryButton: Boolean = false,
+    onAiQueryClick: () -> Unit = {},
     modifier: Modifier = Modifier,
     refreshEnabled: Boolean = true
 ) {
@@ -580,6 +582,8 @@ fun CollapsibleOrdersHeader(
                     focusRequester = searchFocusRequester,
                     onQueryChange = onSearchQueryChange,
                     onClear = onClearSearch,
+                    showAiQueryButton = showAiQueryButton,
+                    onAiQueryClick = onAiQueryClick,
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
 
@@ -785,10 +789,8 @@ private fun ExpandedKpiCard(
 }
 
 /**
- * Floating Liquid Glass bottom tab capsule ("待发货" | [optional AI Robot] | "近两天已发货")
- * with responsive sizing so tab labels and order counts display cleanly on all screens.
- * When [showAiHubTab] is true, the center slot houses the AI Hub robot icon; swiping on the
- * 2-page orders pager never passes through the AI Hub.
+ * Floating Liquid Glass bottom tab capsule ("准备中" | "待发货" | "已发货")
+ * with responsive sizing so all three status labels and order counts display cleanly on all screens.
  */
 @Composable
 fun FloatingLiquidOrderTabBar(
@@ -798,138 +800,66 @@ fun FloatingLiquidOrderTabBar(
     tabCounts: Map<OrderTab, Int>,
     onSelectTab: (OrderTab) -> Unit,
     onDoubleTapActiveTab: (OrderTab) -> Unit = {},
-    showAiHubTab: Boolean = false,
-    isAiHubSelected: Boolean = false,
-    onSelectAiHub: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isDark = isSystemInDarkTheme()
-    val tabCount = if (showAiHubTab) 3 else 2
-    val activeIndex = when {
-        showAiHubTab && isAiHubSelected -> 1
-        showAiHubTab && selectedTab == OrderTab.RECENT_SHIPPED -> 2
-        showAiHubTab -> 0
-        selectedTab == OrderTab.RECENT_SHIPPED -> 1
-        else -> 0
-    }
-    val shippedTabIndex = if (showAiHubTab) 2 else 1
+    val tabs = OrderTab.entries
+    val activeIndex = tabs.indexOf(selectedTab).coerceAtLeast(0)
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        val isCompactWidth = maxWidth < 360.dp
+        val isCompactWidth = maxWidth < 380.dp
         val isUltraCompactWidth = maxWidth < 312.dp
 
         LiquidGlassBottomTabBar(
-            tabCount = tabCount,
+            tabCount = tabs.size,
             activeIndex = activeIndex,
             backdrop = backdrop,
             tabPositionProvider = tabPositionProvider,
             onSelectIndex = { index ->
-                when {
-                    index == 0 -> onSelectTab(OrderTab.PENDING_SHIPMENT)
-                    showAiHubTab && index == 1 -> onSelectAiHub()
-                    index == shippedTabIndex -> onSelectTab(OrderTab.RECENT_SHIPPED)
-                }
+                tabs.getOrNull(index)?.let(onSelectTab)
             },
             onDoubleTapActiveIndex = { index ->
-                when {
-                    index == 0 -> onDoubleTapActiveTab(OrderTab.PENDING_SHIPMENT)
-                    index == shippedTabIndex -> onDoubleTapActiveTab(OrderTab.RECENT_SHIPPED)
-                }
+                tabs.getOrNull(index)?.let(onDoubleTapActiveTab)
             }
         ) { livePosition ->
+            FloatingOrderTabItem(
+                title = stringResource(R.string.tab_preparing),
+                count = tabCounts[OrderTab.PREPARING],
+                icon = AppIcons.HourglassEmpty,
+                tabIndex = 0,
+                livePosition = livePosition,
+                isDark = isDark,
+                isCompactWidth = isCompactWidth,
+                isUltraCompactWidth = isUltraCompactWidth,
+                testTag = "tab_preparing",
+                onSelect = { onSelectTab(OrderTab.PREPARING) },
+                modifier = Modifier.weight(1f)
+            )
             FloatingOrderTabItem(
                 title = stringResource(R.string.tab_pending_shipment),
                 count = tabCounts[OrderTab.PENDING_SHIPMENT],
                 icon = AppIcons.Inventory2,
-                tabIndex = 0,
+                tabIndex = 1,
                 livePosition = livePosition,
                 isDark = isDark,
-                isCompactWidth = isCompactWidth || showAiHubTab,
-                isUltraCompactWidth = isUltraCompactWidth || (showAiHubTab && isCompactWidth),
+                isCompactWidth = isCompactWidth,
+                isUltraCompactWidth = isUltraCompactWidth,
                 testTag = "tab_pending_shipment",
                 onSelect = { onSelectTab(OrderTab.PENDING_SHIPMENT) },
                 modifier = Modifier.weight(1f)
             )
-            if (showAiHubTab) {
-                FloatingAiHubTabItem(
-                    tabIndex = 1,
-                    livePosition = livePosition,
-                    isDark = isDark,
-                    onSelect = onSelectAiHub,
-                    modifier = Modifier.weight(1f)
-                )
-            }
             FloatingOrderTabItem(
                 title = stringResource(R.string.tab_recent_shipped),
                 count = tabCounts[OrderTab.RECENT_SHIPPED],
                 icon = AppIcons.LocalShipping,
-                tabIndex = shippedTabIndex,
+                tabIndex = 2,
                 livePosition = livePosition,
                 isDark = isDark,
-                isCompactWidth = isCompactWidth || showAiHubTab,
-                isUltraCompactWidth = isUltraCompactWidth || (showAiHubTab && isCompactWidth),
+                isCompactWidth = isCompactWidth,
+                isUltraCompactWidth = isUltraCompactWidth,
                 testTag = "tab_recent_shipped",
                 onSelect = { onSelectTab(OrderTab.RECENT_SHIPPED) },
                 modifier = Modifier.weight(1f)
-            )
-        }
-    }
-}
-
-@Composable
-private fun FloatingAiHubTabItem(
-    tabIndex: Int,
-    livePosition: Float,
-    isDark: Boolean,
-    onSelect: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val focus = (1f - abs(livePosition - tabIndex)).coerceIn(0f, 1f)
-    val activeContentColor = if (isDark) Color(0xFF7DD3FC) else MaterialTheme.colorScheme.primary
-    val inactiveContentColor = if (isDark) {
-        Color.White.copy(alpha = 0.84f)
-    } else {
-        Color(0xFF0F172A).copy(alpha = 0.82f)
-    }
-    val tint = lerpColor(inactiveContentColor, activeContentColor, focus)
-    val haloColor = if (isDark) {
-        Color(0xFF7DD3FC).copy(alpha = 0.16f + 0.10f * focus)
-    } else {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.08f + 0.08f * focus)
-    }
-
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = modifier
-            .fillMaxHeight()
-            .testTag("tab_ai_hub")
-            .semantics {
-                selected = focus > 0.5f
-                contentDescription = "AI 智能中心"
-            }
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier
-                .clip(CircleShape)
-                .background(haloColor)
-                .padding(horizontal = 10.dp, vertical = 6.dp)
-        ) {
-            Icon(
-                imageVector = AppIcons.AiRobot,
-                contentDescription = "AI 智能中心",
-                tint = tint,
-                modifier = Modifier.size(21.dp)
-            )
-            Text(
-                text = "AI",
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = if (focus > 0.5f) FontWeight.Bold else FontWeight.SemiBold,
-                    letterSpacing = 0.4.sp
-                ),
-                color = tint,
-                maxLines = 1
             )
         }
     }
@@ -970,16 +900,16 @@ private fun FloatingOrderTabItem(
     }
     val badgeBgColor = lerpColor(inactiveBadgeBg, activeBadgeBg, focus)
 
-    val horizontalPad = if (isCompactWidth) 6.dp else 10.dp
-    val itemGap = if (isCompactWidth) 4.dp else 6.dp
-    val iconSize = if (isCompactWidth) 15.dp else 18.dp
+    val horizontalPad = if (isCompactWidth) 4.dp else 8.dp
+    val itemGap = if (isCompactWidth) 3.dp else 5.dp
+    val iconSize = if (isCompactWidth) 14.dp else 16.dp
     val titleFontSize = when {
-        isUltraCompactWidth -> 12.sp
+        isUltraCompactWidth -> 11.5.sp
         isCompactWidth -> 12.5.sp
-        else -> 14.sp
+        else -> 13.5.sp
     }
-    val badgeFontSize = if (isCompactWidth) 11.sp else 11.5.sp
-    val badgeHorizontalPad = if (isCompactWidth) 5.dp else 6.dp
+    val badgeFontSize = if (isCompactWidth) 10.5.sp else 11.sp
+    val badgeHorizontalPad = if (isCompactWidth) 4.dp else 5.dp
 
     Box(
         contentAlignment = Alignment.Center,
@@ -1054,6 +984,8 @@ private fun OrderSearchBar(
     focusRequester: FocusRequester,
     onQueryChange: (String) -> Unit,
     onClear: () -> Unit,
+    showAiQueryButton: Boolean = false,
+    onAiQueryClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val extColors = LocalYouxinColors.current
@@ -1143,6 +1075,23 @@ private fun OrderSearchBar(
                             contentDescription = stringResource(R.string.action_clear_search),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                if (showAiQueryButton) {
+                    IconButton(
+                        onClick = {
+                            focusManager.clearFocus()
+                            onAiQueryClick()
+                        },
+                        modifier = Modifier.testTag("open_ai_order_query_button")
+                    ) {
+                        Icon(
+                            imageVector = AppIcons.AutoFixHigh,
+                            contentDescription = stringResource(R.string.action_ai_query_orders),
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(19.dp)
                         )
                     }
                 }

@@ -88,17 +88,24 @@ class AiAssistantCoordinator(
     fun loadInitialSettings() {
         scope.launch {
             val snap = store.loadSnapshot()
+            val stableProvider = AiProvider.GOOGLE
+            val googleKeyState = snap.providerKeys[stableProvider] ?: AiProviderKeyState(
+                hasApiKey = snap.hasEncryptedKey,
+                maskedKeyPreview = snap.maskedKeyPreview,
+                keyNeedsReentry = snap.keyNeedsReentry
+            )
+            val googleUsage = snap.providerUsageStats[stableProvider] ?: snap.usageStats
             _settingsState.update {
                 it.copy(
                     isInitialized = true,
                     enabled = snap.enabled,
-                    selectedProvider = snap.selectedProvider,
+                    selectedProvider = stableProvider,
                     providerKeys = snap.providerKeys,
                     providerUsageStats = snap.providerUsageStats,
-                    hasApiKey = snap.hasEncryptedKey,
-                    maskedKeyPreview = snap.maskedKeyPreview,
-                    keyNeedsReentry = snap.keyNeedsReentry,
-                    usageStats = snap.usageStats
+                    hasApiKey = googleKeyState.hasApiKey,
+                    maskedKeyPreview = googleKeyState.maskedKeyPreview,
+                    keyNeedsReentry = googleKeyState.keyNeedsReentry,
+                    usageStats = googleUsage
                 )
             }
         }
@@ -834,7 +841,11 @@ class AiAssistantCoordinator(
             )
         }
 
-        val currentTabLabel = if (currentTab == OrderTab.PENDING_SHIPMENT) "待发货" else "近两天已发货"
+        val currentTabLabel = when (currentTab) {
+            OrderTab.PREPARING -> "准备中"
+            OrderTab.PENDING_SHIPMENT -> "待发货"
+            OrderTab.RECENT_SHIPPED -> "近两天已发货"
+        }
         aiHubJob = scope.launch {
             val apiKey = store.readDecryptedApiKey(provider)
             if (apiKey.isNullOrBlank()) {

@@ -152,7 +152,6 @@ fun OrdersScreen(
     val analyticsQaState by viewModel.analyticsQaState.collectAsStateWithLifecycle()
     val nlQueryState by viewModel.nlQueryState.collectAsStateWithLifecycle()
     val activeAiOrderFilter by viewModel.activeAiOrderFilter.collectAsStateWithLifecycle()
-    val aiHubState by viewModel.aiHubState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -160,43 +159,10 @@ fun OrdersScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val searchFocusRequester = remember { FocusRequester() }
-    var isAiHubActive by remember { mutableStateOf(false) }
     var showBatchTrackingScreen by remember { mutableStateOf(false) }
     var showAnalyticsScreen by remember { mutableStateOf(false) }
-    var showAnalyticsFromAiHub by remember { mutableStateOf(false) }
-    var pendingAutoBriefingFromAiHub by remember { mutableStateOf(false) }
     var showChangelogScreen by remember { mutableStateOf(false) }
     var activeManualTrackingQuery by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(aiSettingsState.enabled) {
-        if (!aiSettingsState.enabled) {
-            isAiHubActive = false
-        }
-    }
-
-    LaunchedEffect(
-        pendingAutoBriefingFromAiHub,
-        analyticsUiState.isLoading,
-        analyticsUiState.summary.orderCount,
-        showAnalyticsFromAiHub
-    ) {
-        if (pendingAutoBriefingFromAiHub &&
-            showAnalyticsFromAiHub &&
-            !analyticsUiState.isLoading &&
-            analyticsUiState.summary.orderCount > 0 &&
-            aiSettingsState.isReadyForRequests
-        ) {
-            pendingAutoBriefingFromAiHub = false
-            viewModel.generateAnalyticsAiBriefing()
-        }
-    }
-
-    BackHandler(
-        enabled = isAiHubActive && !showBatchTrackingScreen && !showAnalyticsFromAiHub &&
-            uiState.orderDetailState is OrderDetailUiState.Closed && !uiState.showAccountSheet
-    ) {
-        isAiHubActive = false
-    }
 
     BackHandler(enabled = uiState.isShippedSelectionMode && !showBatchTrackingScreen &&
         uiState.orderDetailState is OrderDetailUiState.Closed && !uiState.showAccountSheet) {
@@ -241,10 +207,22 @@ fun OrdersScreen(
     val latestSelectedTab by rememberUpdatedState(uiState.selectedTab)
     val latestIsShippedSelectionMode by rememberUpdatedState(uiState.isShippedSelectionMode)
 
+    val preparingListState = rememberLazyListState()
     val pendingListState = rememberLazyListState()
     val shippedListState = rememberLazyListState()
+    val preparingGridState = rememberLazyGridState()
     val pendingGridState = rememberLazyGridState()
     val shippedGridState = rememberLazyGridState()
+    fun listStateFor(tab: OrderTab) = when (tab) {
+        OrderTab.PREPARING -> preparingListState
+        OrderTab.PENDING_SHIPMENT -> pendingListState
+        OrderTab.RECENT_SHIPPED -> shippedListState
+    }
+    fun gridStateFor(tab: OrderTab) = when (tab) {
+        OrderTab.PREPARING -> preparingGridState
+        OrderTab.PENDING_SHIPMENT -> pendingGridState
+        OrderTab.RECENT_SHIPPED -> shippedGridState
+    }
     var listViewportTopPx by remember { mutableFloatStateOf(0f) }
     var activeIsWideScreen by remember { mutableStateOf(false) }
     var scrollJumpDirection by remember { mutableStateOf(ScrollJumpDirection.NONE) }
@@ -332,8 +310,8 @@ fun OrdersScreen(
     }
 
     suspend fun scrollTabToTop(tab: OrderTab, smooth: Boolean) {
-        val listState = if (tab == OrderTab.PENDING_SHIPMENT) pendingListState else shippedListState
-        val gridState = if (tab == OrderTab.PENDING_SHIPMENT) pendingGridState else shippedGridState
+        val listState = listStateFor(tab)
+        val gridState = gridStateFor(tab)
         val isActiveTab = latestSelectedTab == tab
         val useGrid = activeIsWideScreen
         if (isActiveTab) {
@@ -382,8 +360,8 @@ fun OrdersScreen(
 
     suspend fun scrollTabToBottom(tab: OrderTab, lastIndex: Int) {
         if (lastIndex <= 0) return
-        val listState = if (tab == OrderTab.PENDING_SHIPMENT) pendingListState else shippedListState
-        val gridState = if (tab == OrderTab.PENDING_SHIPMENT) pendingGridState else shippedGridState
+        val listState = listStateFor(tab)
+        val gridState = gridStateFor(tab)
         val isActiveTab = latestSelectedTab == tab
         val useGrid = activeIsWideScreen
         if (isActiveTab) {
@@ -436,8 +414,8 @@ fun OrdersScreen(
     LaunchedEffect(uiState.selectedTab, activeIsWideScreen) {
         hideScrollJumpArrow()
         val tab = uiState.selectedTab
-        val listState = if (tab == OrderTab.PENDING_SHIPMENT) pendingListState else shippedListState
-        val gridState = if (tab == OrderTab.PENDING_SHIPMENT) pendingGridState else shippedGridState
+        val listState = listStateFor(tab)
+        val gridState = gridStateFor(tab)
 
         snapshotFlow {
             if (activeIsWideScreen) {
@@ -466,14 +444,22 @@ fun OrdersScreen(
 
     // Automatically restore header if the active filtered list becomes empty or is already at top
     LaunchedEffect(uiState.filteredOrders.isEmpty(), uiState.selectedTab) {
-        val activeList = if (uiState.selectedTab == OrderTab.PENDING_SHIPMENT) pendingListState else shippedListState
-        val activeGrid = if (uiState.selectedTab == OrderTab.PENDING_SHIPMENT) pendingGridState else shippedGridState
+        val activeList = listStateFor(uiState.selectedTab)
+        val activeGrid = gridStateFor(uiState.selectedTab)
         val isAtTop = activeList.firstVisibleItemIndex == 0 &&
             activeList.firstVisibleItemScrollOffset == 0 &&
             activeGrid.firstVisibleItemIndex == 0 &&
             activeGrid.firstVisibleItemScrollOffset == 0
         if ((uiState.filteredOrders.isEmpty() || isAtTop) && collapseFraction > 0f) {
             animateCollapseTo(0f)
+        }
+    }
+
+    // Jump to newest order whenever 准备中 finishes any auto/manual/background refresh
+    val preparingScrollEpoch = uiState.scrollToTopEpochByTab[OrderTab.PREPARING] ?: 0L
+    LaunchedEffect(preparingScrollEpoch) {
+        if (preparingScrollEpoch > 0L) {
+            scrollTabToTop(OrderTab.PREPARING, smooth = false)
         }
     }
 
@@ -485,7 +471,7 @@ fun OrdersScreen(
         }
     }
 
-    // Jump to newest order whenever 近两天已发货 finishes any auto/manual/background refresh
+    // Jump to newest order whenever 已发货 finishes any auto/manual/background refresh
     val shippedScrollEpoch = uiState.scrollToTopEpochByTab[OrderTab.RECENT_SHIPPED] ?: 0L
     LaunchedEffect(shippedScrollEpoch) {
         if (shippedScrollEpoch > 0L) {
@@ -495,8 +481,10 @@ fun OrdersScreen(
 
     // Scroll back to top cleanly when switching province scope
     LaunchedEffect(uiState.selectedProvinceScope) {
+        preparingListState.scrollToItem(0)
         pendingListState.scrollToItem(0)
         shippedListState.scrollToItem(0)
+        preparingGridState.scrollToItem(0)
         pendingGridState.scrollToItem(0)
         shippedGridState.scrollToItem(0)
     }
@@ -515,8 +503,10 @@ fun OrdersScreen(
 
     val nestedScrollConnection = remember(
         maxCollapsePx,
+        preparingListState,
         pendingListState,
         shippedListState,
+        preparingGridState,
         pendingGridState,
         shippedGridState
     ) {
@@ -526,8 +516,8 @@ fun OrdersScreen(
                 if (source == NestedScrollSource.UserInput && kotlin.math.abs(deltaY) > 1f) {
                     activeScrollJumpJob?.cancel()
                 }
-                val activeList = if (latestSelectedTab == OrderTab.PENDING_SHIPMENT) pendingListState else shippedListState
-                val activeGrid = if (latestSelectedTab == OrderTab.PENDING_SHIPMENT) pendingGridState else shippedGridState
+                val activeList = listStateFor(latestSelectedTab)
+                val activeGrid = gridStateFor(latestSelectedTab)
                 val canCollapse = activeList.canScrollForward ||
                     activeGrid.canScrollForward ||
                     collapseFraction > 0.01f
@@ -557,8 +547,8 @@ fun OrdersScreen(
                     kotlin.math.abs(consumedY) > kotlin.math.abs(consumed.x) &&
                     (source == NestedScrollSource.UserInput || activeScrollJumpJob?.isActive != true)
                 ) {
-                    val activeList = if (latestSelectedTab == OrderTab.PENDING_SHIPMENT) pendingListState else shippedListState
-                    val activeGrid = if (latestSelectedTab == OrderTab.PENDING_SHIPMENT) pendingGridState else shippedGridState
+                    val activeList = listStateFor(latestSelectedTab)
+                    val activeGrid = gridStateFor(latestSelectedTab)
                     val canBack = if (activeIsWideScreen) activeGrid.canScrollBackward else activeList.canScrollBackward
                     val canForward = if (activeIsWideScreen) activeGrid.canScrollForward else activeList.canScrollForward
                     if (consumedY < 0f && canForward) {
@@ -648,39 +638,6 @@ fun OrdersScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            if (isAiHubActive && aiSettingsState.enabled) {
-                AiHubScreen(
-                    hubState = aiHubState,
-                    aiSettingsState = aiSettingsState,
-                    defaultPhoneTail = uiState.trackingPhoneTail,
-                    pendingLoadedCount = uiState.rawOrdersByTab[OrderTab.PENDING_SHIPMENT]?.size ?: 0,
-                    shippedLoadedCount = uiState.rawOrdersByTab[OrderTab.RECENT_SHIPPED]?.size ?: 0,
-                    onInputChange = viewModel::updateAiHubInput,
-                    onSubmitCommand = viewModel::submitAiHubCommand,
-                    onCancelCommand = viewModel::cancelAiHubCommand,
-                    onClearHistory = viewModel::clearAiHubHistory,
-                    onOpenSettings = viewModel::openAccountSheet,
-                    onApplyOrderFilter = { entry, targetTab ->
-                        viewModel.applyAiHubOrderFilter(entry, targetTab)
-                        isAiHubActive = false
-                        val targetPage = orderTabs.indexOf(targetTab).coerceAtLeast(0)
-                        scope.launch {
-                            pagerState.animateScrollToPage(targetPage)
-                        }
-                    },
-                    onLaunchBatchTracking = { orders, phoneTailOverride ->
-                        if (viewModel.launchBatchTrackingFromAiHub(orders, phoneTailOverride)) {
-                            showBatchTrackingScreen = true
-                        }
-                    },
-                    onOpenAnalytics = { request ->
-                        viewModel.prepareAnalyticsFromAiHub(request)
-                        pendingAutoBriefingFromAiHub = request.autoGenerateBriefing
-                        showAnalyticsFromAiHub = true
-                        viewModel.ensureAnalyticsLoaded()
-                    }
-                )
-            } else {
             Column(
                 modifier = Modifier.fillMaxSize(),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -727,17 +684,15 @@ fun OrdersScreen(
                         }
                     },
                     onAccountClick = viewModel::openAccountSheet,
+                    showAiQueryButton = aiSettingsState.isReadyForRequests,
+                    onAiQueryClick = viewModel::openAiOrderQuerySheet,
                     refreshEnabled = !uiState.isShippedSelectionMode
                 )
 
                 activeAiOrderFilter?.let { filter ->
                     ActiveAiFilterBanner(
                         filter = filter,
-                        onReopenSheet = {
-                            if (aiSettingsState.enabled) {
-                                isAiHubActive = true
-                            }
-                        },
+                        onReopenSheet = viewModel::openAiOrderQuerySheet,
                         onClear = viewModel::clearActiveAiOrderFilter,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
                     )
@@ -865,16 +820,8 @@ fun OrdersScreen(
                                 val pageIsLoading = (pageTab == uiState.selectedTab && uiState.isLoading) ||
                                     (pageRaw == null && uiState.errorMessage == null)
                                 val pageError = if (pageTab == uiState.selectedTab) uiState.errorMessage else null
-                                val pageListState = if (pageTab == OrderTab.PENDING_SHIPMENT) {
-                                    pendingListState
-                                } else {
-                                    shippedListState
-                                }
-                                val pageGridState = if (pageTab == OrderTab.PENDING_SHIPMENT) {
-                                    pendingGridState
-                                } else {
-                                    shippedGridState
-                                }
+                                val pageListState = listStateFor(pageTab)
+                                val pageGridState = gridStateFor(pageTab)
 
                                 Box(modifier = Modifier.fillMaxSize()) {
                                     when {
@@ -1175,7 +1122,6 @@ fun OrdersScreen(
                     }
                 }
             }
-            }
         }
             }
         }
@@ -1217,28 +1163,12 @@ fun OrdersScreen(
             FloatingLiquidOrderTabBar(
                 backdrop = ordersPageBackdrop,
                 selectedTab = uiState.selectedTab,
-                showAiHubTab = aiSettingsState.enabled,
-                isAiHubSelected = isAiHubActive,
                 tabPositionProvider = {
-                    when {
-                        aiSettingsState.enabled && isAiHubActive -> 1f
-                        aiSettingsState.enabled -> {
-                            val rawPos = pagerState.currentPage + pagerState.currentPageOffsetFraction
-                            if (rawPos < 0.5f) 0f else 2f
-                        }
-                        else -> (pagerState.currentPage + pagerState.currentPageOffsetFraction)
-                            .coerceIn(0f, (orderTabs.size - 1).toFloat())
-                    }
+                    (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+                        .coerceIn(0f, (orderTabs.size - 1).toFloat())
                 },
                 tabCounts = uiState.tabCounts,
-                onSelectAiHub = {
-                    if (aiSettingsState.enabled) {
-                        hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        isAiHubActive = true
-                    }
-                },
                 onSelectTab = { tab ->
-                    isAiHubActive = false
                     viewModel.selectTab(tab)
                     val targetPage = orderTabs.indexOf(tab).coerceAtLeast(0)
                     if (pagerState.currentPage != targetPage || pagerState.currentPageOffsetFraction != 0f) {
@@ -1254,7 +1184,7 @@ fun OrdersScreen(
                     }
                 },
                 onDoubleTapActiveTab = { tab ->
-                    if (!isAiHubActive && tab == latestSelectedTab) {
+                    if (tab == latestSelectedTab) {
                         hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         launchScrollTabToTop(tab)
                     }
@@ -1300,7 +1230,7 @@ fun OrdersScreen(
         val topJumpPadding = with(density) { listViewportTopPx.toDp() } + 8.dp
         val overlayNavBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         AnimatedVisibility(
-            visible = !isAiHubActive && scrollJumpDirection == ScrollJumpDirection.UP_TO_NEWEST && uiState.filteredOrders.size > 1,
+            visible = scrollJumpDirection == ScrollJumpDirection.UP_TO_NEWEST && uiState.filteredOrders.size > 1,
             enter = fadeIn(tween(160)) + scaleIn(initialScale = 0.88f, animationSpec = tween(160)),
             exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.88f, animationSpec = tween(140)),
             modifier = Modifier
@@ -1318,7 +1248,7 @@ fun OrdersScreen(
         }
 
         AnimatedVisibility(
-            visible = !isAiHubActive && scrollJumpDirection == ScrollJumpDirection.DOWN_TO_OLDEST && uiState.filteredOrders.size > 1,
+            visible = scrollJumpDirection == ScrollJumpDirection.DOWN_TO_OLDEST && uiState.filteredOrders.size > 1,
             enter = fadeIn(tween(160)) + scaleIn(initialScale = 0.88f, animationSpec = tween(160)),
             exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.88f, animationSpec = tween(140)),
             modifier = Modifier
@@ -1465,9 +1395,9 @@ fun OrdersScreen(
         )
     }
 
-    // Secondary Screen (nested from Settings or launched from AI Hub): Data Analytics ("数据分析")
+    // Secondary Screen (nested from Settings): Data Analytics ("数据分析")
     AnimatedVisibility(
-        visible = (uiState.showAccountSheet && showAnalyticsScreen) || showAnalyticsFromAiHub,
+        visible = uiState.showAccountSheet && showAnalyticsScreen,
         enter = slideInHorizontally(
             initialOffsetX = { fullWidth -> fullWidth / 3 },
             animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)
@@ -1490,8 +1420,6 @@ fun OrdersScreen(
             onQaClear = viewModel::clearAnalyticsQa,
             onBack = {
                 showAnalyticsScreen = false
-                showAnalyticsFromAiHub = false
-                pendingAutoBriefingFromAiHub = false
             },
             onEnsureLoaded = viewModel::ensureAnalyticsLoaded,
             onRefresh = viewModel::reloadAnalytics,
@@ -1583,10 +1511,10 @@ fun OrdersScreen(
     // AI Natural-Language Order Query Modal Sheet
     if (nlQueryState.isSheetOpen && aiSettingsState.isReadyForRequests) {
         val loadedCount = uiState.rawOrdersByTab[uiState.selectedTab]?.size ?: 0
-        val tabLabel = if (uiState.selectedTab == OrderTab.PENDING_SHIPMENT) {
-            stringResource(R.string.tab_pending_shipment)
-        } else {
-            stringResource(R.string.tab_recent_shipped)
+        val tabLabel = when (uiState.selectedTab) {
+            OrderTab.PREPARING -> stringResource(R.string.tab_preparing)
+            OrderTab.PENDING_SHIPMENT -> stringResource(R.string.tab_pending_shipment)
+            OrderTab.RECENT_SHIPPED -> "近两天已发货"
         }
         AiOrderQueryBottomSheet(
             state = nlQueryState,
@@ -1656,6 +1584,10 @@ private fun EmptyStateCard(
                 text = when {
                     hasSearch && isSearchingLogistics -> logisticsSearchStatus.ifBlank { "正在检索物流号…" }
                     hasSearch -> stringResource(R.string.empty_search_title)
+                    tab == OrderTab.PREPARING && provinceScope == ProvinceScope.GUANGDONG ->
+                        stringResource(R.string.empty_preparing_title)
+                    tab == OrderTab.PREPARING ->
+                        stringResource(R.string.empty_preparing_non_gd_title)
                     tab == OrderTab.PENDING_SHIPMENT && provinceScope == ProvinceScope.GUANGDONG ->
                         stringResource(R.string.empty_pending_title)
                     tab == OrderTab.PENDING_SHIPMENT ->

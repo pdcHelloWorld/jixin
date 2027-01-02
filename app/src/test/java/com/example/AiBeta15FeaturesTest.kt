@@ -254,21 +254,19 @@ class AiBeta15FeaturesTest {
     }
 
     @Test
-    fun settingsAiCard_switchesProviderAndShowsResetHour() {
-        var selected: AiProvider? = null
-        val qiniuState = AiSettingsState(
+    fun settingsAiCard_stableShowsGoogleResetHourWithoutProviderSwitch() {
+        val googleState = AiSettingsState(
             enabled = true,
-            selectedProvider = AiProvider.QINIU,
-            providerKeys = mapOf(AiProvider.QINIU to AiProviderKeyState(hasApiKey = false)),
-            providerUsageStats = mapOf(AiProvider.QINIU to AiUsageStats())
+            selectedProvider = AiProvider.GOOGLE,
+            providerKeys = mapOf(AiProvider.GOOGLE to AiProviderKeyState(hasApiKey = false)),
+            providerUsageStats = mapOf(AiProvider.GOOGLE to AiUsageStats())
         )
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         controller.get().setContent {
             YouxinOrdersTheme {
                 AiAssistantSettingsCard(
-                    state = qiniuState,
+                    state = googleState,
                     onToggleEnabled = {},
-                    onSelectProvider = { selected = it },
                     onSaveApiKey = {},
                     onClearApiKey = {},
                     onTestConnection = {},
@@ -277,53 +275,35 @@ class AiBeta15FeaturesTest {
             }
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("settings_ai_provider_google").assertIsDisplayed()
-        composeRule.onNodeWithTag("settings_ai_provider_qiniu").assertIsDisplayed()
-        composeRule.onNodeWithText("00:00", substring = true).assertIsDisplayed()
-        composeRule.onNodeWithTag("settings_ai_provider_google").performClick()
-        assertEquals(AiProvider.GOOGLE, selected)
+        composeRule.onNodeWithTag("settings_ai_provider_qiniu").assertDoesNotExist()
+        composeRule.onNodeWithText("16:00", substring = true).assertIsDisplayed()
         controller.destroy()
     }
 
     @Test
-    fun floatingTabBar_showsCenterAiRobotOnlyWhenEnabled() {
-        var aiTapped = false
+    fun floatingTabBar_rendersThreeOrderStatusTabsWithoutAiHub() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         controller.get().setContent {
             YouxinOrdersTheme {
                 FloatingLiquidOrderTabBar(
                     backdrop = null,
                     selectedTab = OrderTab.PENDING_SHIPMENT,
-                    tabPositionProvider = { 0f },
-                    tabCounts = mapOf(OrderTab.PENDING_SHIPMENT to 5, OrderTab.RECENT_SHIPPED to 12),
-                    onSelectTab = {},
-                    showAiHubTab = true,
-                    isAiHubSelected = false,
-                    onSelectAiHub = { aiTapped = true }
+                    tabPositionProvider = { 1f },
+                    tabCounts = mapOf(
+                        OrderTab.PREPARING to 3,
+                        OrderTab.PENDING_SHIPMENT to 5,
+                        OrderTab.RECENT_SHIPPED to 12
+                    ),
+                    onSelectTab = {}
                 )
             }
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("tab_ai_hub").assertIsDisplayed()
-        controller.destroy()
-
-        val controllerOff = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        controllerOff.get().setContent {
-            YouxinOrdersTheme {
-                FloatingLiquidOrderTabBar(
-                    backdrop = null,
-                    selectedTab = OrderTab.PENDING_SHIPMENT,
-                    tabPositionProvider = { 0f },
-                    tabCounts = mapOf(OrderTab.PENDING_SHIPMENT to 5, OrderTab.RECENT_SHIPPED to 12),
-                    onSelectTab = {},
-                    showAiHubTab = false
-                )
-            }
-        }
-        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("tab_preparing").assertIsDisplayed()
+        composeRule.onNodeWithTag("tab_pending_shipment").assertIsDisplayed()
+        composeRule.onNodeWithTag("tab_recent_shipped").assertIsDisplayed()
         composeRule.onNodeWithTag("tab_ai_hub").assertDoesNotExist()
-        assertFalse(aiTapped)
-        controllerOff.destroy()
+        controller.destroy()
     }
 
     @Test

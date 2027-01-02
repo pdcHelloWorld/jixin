@@ -73,6 +73,15 @@ class OrderSnapshotCache(private val context: Context) {
                     )
                 }
 
+                // Upgrade migration from <=1.4.2 where "准备中" and "待发货" shared PENDING_SHIPMENT
+                if (OrderTab.PREPARING !in parsedTabs) {
+                    parsedTabs[OrderTab.PENDING_SHIPMENT]?.let { legacyPending ->
+                        val (preparingOrders, awaitingOrders) = legacyPending.orders.partition { it.isPreparing }
+                        parsedTabs[OrderTab.PREPARING] = legacyPending.copy(orders = preparingOrders)
+                        parsedTabs[OrderTab.PENDING_SHIPMENT] = legacyPending.copy(orders = awaitingOrders)
+                    }
+                }
+
                 val logisticsObj = root.optJSONObject("logistics") ?: JSONObject()
                 val parsedLogistics = LinkedHashMap<String, ParsedLogistics>()
                 val keys = logisticsObj.keys()

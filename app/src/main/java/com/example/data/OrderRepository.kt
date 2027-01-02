@@ -280,7 +280,12 @@ class OrderRepository(
         }
 
         val queryPlan = when (tab) {
-            OrderTab.PENDING_SHIPMENT -> resolvePendingQueryPlan(session, forceRefresh = forceRefresh)
+            OrderTab.PREPARING,
+            OrderTab.PENDING_SHIPMENT -> resolvePendingQueryPlan(
+                tab = tab,
+                session = session,
+                forceRefresh = forceRefresh
+            )
             OrderTab.RECENT_SHIPPED -> PendingQueryPlan(specs = listOf(resolveShippedQuerySpec(session)))
         }
 
@@ -291,7 +296,8 @@ class OrderRepository(
 
         fun acceptRow(row: OrderItem): Boolean {
             val matchesTabStatus = when (tab) {
-                OrderTab.PENDING_SHIPMENT -> row.isPending
+                OrderTab.PREPARING -> row.isPreparing
+                OrderTab.PENDING_SHIPMENT -> row.isAwaitingShipment
                 OrderTab.RECENT_SHIPPED -> row.isShipped
             }
             if (!matchesTabStatus) return false
@@ -342,19 +348,23 @@ class OrderRepository(
                 fetchedRows += page.orders.size
 
                 var pageMatchedTabCount = 0
+                var pageNonPendingCount = 0
                 for (row in page.orders) {
+                    if (!row.isPending) {
+                        pageNonPendingCount++
+                    }
                     if (acceptRow(row)) {
                         pageMatchedTabCount++
                         recordRow(row)
                     }
                 }
-                val pageNonMatchingCount = page.orders.size - pageMatchedTabCount
 
-                if (tab == OrderTab.PENDING_SHIPMENT && !treatAsUnfiltered) {
+                val isPendingFamilyTab = tab != OrderTab.RECENT_SHIPPED
+                if (isPendingFamilyTab && !treatAsUnfiltered) {
                     val knownTotal = maxOf(queryPlan.knownUnfilteredTotal, knownUnfilteredOrderTotal)
                     val matchesFullTable = knownTotal > 50 && sourceCount >= (knownTotal * 0.9).toInt()
                     val mostlyNonPendingLargeScan = page.orders.size >= 50 &&
-                        pageNonMatchingCount > page.orders.size / 2 &&
+                        pageNonPendingCount > page.orders.size / 2 &&
                         sourcePages > 5
                     if (matchesFullTable || mostlyNonPendingLargeScan) {
                         treatAsUnfiltered = true
@@ -364,7 +374,7 @@ class OrderRepository(
                     }
                 }
 
-                if (tab == OrderTab.PENDING_SHIPMENT && treatAsUnfiltered) {
+                if (isPendingFamilyTab && treatAsUnfiltered) {
                     if (pageMatchedTabCount == 0) {
                         consecutiveEmptyPendingPages++
                     } else {
@@ -373,7 +383,7 @@ class OrderRepository(
                 }
 
                 val specSuffix = if (multiSpec) " (${specIdx + 1}/${queryPlan.specs.size})" else ""
-                val displayTotalPages = if (tab == OrderTab.PENDING_SHIPMENT && treatAsUnfiltered) {
+                val displayTotalPages = if (isPendingFamilyTab && treatAsUnfiltered) {
                     min(
                         if (sourcePages > 0) sourcePages else MAX_UNFILTERED_PENDING_PAGES,
                         MAX_UNFILTERED_PENDING_PAGES
@@ -382,7 +392,7 @@ class OrderRepository(
                     sourcePages
                 }
                 val totalPagesLabel = if (displayTotalPages > 0) "$displayTotalPages" else "?"
-                val progressPrefix = if (tab == OrderTab.PENDING_SHIPMENT && treatAsUnfiltered) {
+                val progressPrefix = if (isPendingFamilyTab && treatAsUnfiltered) {
                     "正在扫描近期订单"
                 } else {
                     "正在扫描"
@@ -408,7 +418,7 @@ class OrderRepository(
                     }
                 }
 
-                if (tab == OrderTab.PENDING_SHIPMENT && treatAsUnfiltered) {
+                if (isPendingFamilyTab && treatAsUnfiltered) {
                     if (pageNo >= MAX_UNFILTERED_PENDING_PAGES) return true
                     if (consecutiveEmptyPendingPages >= 2) return true
                     if (pageMatchedTabCount == 0) {
@@ -438,7 +448,7 @@ class OrderRepository(
 
             var nextBatchStart = 2
             while (!shouldStop) {
-                val maxPagesForSpec = if (tab == OrderTab.PENDING_SHIPMENT && treatAsUnfiltered) {
+                val maxPagesForSpec = if (tab != OrderTab.RECENT_SHIPPED && treatAsUnfiltered) {
                     min(
                         if (sourcePages > 0) sourcePages else MAX_UNFILTERED_PENDING_PAGES,
                         MAX_UNFILTERED_PENDING_PAGES
@@ -449,7 +459,7 @@ class OrderRepository(
                 if (nextBatchStart > maxPagesForSpec) break
 
                 coroutineContext.ensureActive()
-                val batchConcurrency = if (tab == OrderTab.PENDING_SHIPMENT && treatAsUnfiltered) {
+                val batchConcurrency = if (tab != OrderTab.RECENT_SHIPPED && treatAsUnfiltered) {
                     2
                 } else {
                     SOURCE_FETCH_CONCURRENCY
@@ -1161,28 +1171,40 @@ class OrderRepository(
      * unfiltered order count so server-ignored parameters can never trigger a full-table scan.
      */
     private suspend fun resolvePendingQueryPlan(
+        tab: OrderTab,
         session: StoredSession,
         forceRefresh: Boolean
     ): PendingQueryPlan {
         val cachedAwaiting = resolvedAwaitingSpec
         val cachedPreparing = resolvedPreparingSpec
-        if (cachedAwaiting != null && cachedPreparing != null) {
-            return PendingQueryPlan(
-                specs = listOf(cachedAwaiting, cachedPreparing).distinct(),
-                knownUnfilteredTotal = knownUnfilteredOrderTotal
-            )
-        }
-
-        // If awaiting spec is locked and we very recently verified there are 0 preparing orders,
-        // avoid redundant probing during rapid non-forced switches (always re-probe on forceRefresh).
         val nowMs = System.currentTimeMillis()
-        if (!forceRefresh && cachedAwaiting != null && cachedPreparing == null &&
-            nowMs - lastEmptyPreparingProbeAtMs < 60_000L
-        ) {
-            return PendingQueryPlan(
-                specs = listOf(cachedAwaiting),
-                knownUnfilteredTotal = knownUnfilteredOrderTotal
-            )
+
+        when (tab) {
+            OrderTab.PENDING_SHIPMENT -> {
+                if (cachedAwaiting != null) {
+                    return PendingQueryPlan(
+                        specs = listOf(cachedAwaiting),
+                        knownUnfilteredTotal = knownUnfilteredOrderTotal
+                    )
+                }
+            }
+            OrderTab.PREPARING -> {
+                if (cachedPreparing != null) {
+                    return PendingQueryPlan(
+                        specs = listOf(cachedPreparing),
+                        knownUnfilteredTotal = knownUnfilteredOrderTotal
+                    )
+                }
+                if (!forceRefresh && nowMs - lastEmptyPreparingProbeAtMs < 60_000L) {
+                    return PendingQueryPlan(
+                        specs = emptyList(),
+                        knownUnfilteredTotal = knownUnfilteredOrderTotal
+                    )
+                }
+            }
+            OrderTab.RECENT_SHIPPED -> {
+                return PendingQueryPlan(specs = listOf(resolveShippedQuerySpec(session)))
+            }
         }
 
         val preloadedMatches = mutableListOf<OrderItem>()
@@ -1437,47 +1459,60 @@ class OrderRepository(
             lastEmptyPreparingProbeAtMs = nowMs
         }
 
-        val specs = buildList {
-            awaitingSpec?.let(::add)
-            preparingSpec?.let(::add)
-            // If recent "准备中" orders exist but the backend lacks a dedicated filter for them,
-            // add one bounded recent-orders scan (early-stops in 1–3 pages) so none beyond the first 100 are missed.
-            if (preparingSpec == null && sawPreparingInRecent) {
-                add(
-                    StatusQuerySpec(
-                        orderStatus = "",
-                        statusName = "",
-                        isUnfilteredFallback = true
-                    )
+        val unfilteredFallback = StatusQuerySpec(
+            orderStatus = "",
+            statusName = "",
+            isUnfilteredFallback = true
+        )
+
+        if (tab == OrderTab.PREPARING) {
+            val preloadedPreparing = preloadedMatches.filter { it.isPreparing }
+            if (preparingSpec != null) {
+                return PendingQueryPlan(
+                    specs = listOf(preparingSpec),
+                    preloadedMatches = preloadedPreparing,
+                    knownUnfilteredTotal = unfilteredTotal
                 )
             }
-        }.distinct()
-
-        if (specs.isNotEmpty()) {
+            if (sawPreparingInRecent) {
+                return PendingQueryPlan(
+                    specs = listOf(unfilteredFallback),
+                    preloadedMatches = preloadedPreparing,
+                    knownUnfilteredTotal = unfilteredTotal
+                )
+            }
+            if (sawEmptyPreparingFilter || (unfilteredProbe != null && !sawPreparingInRecent)) {
+                return PendingQueryPlan(
+                    specs = emptyList(),
+                    preloadedMatches = emptyList(),
+                    knownUnfilteredTotal = unfilteredTotal
+                )
+            }
             return PendingQueryPlan(
-                specs = specs,
-                preloadedMatches = preloadedMatches,
+                specs = listOf(unfilteredFallback),
+                preloadedMatches = preloadedPreparing,
                 knownUnfilteredTotal = unfilteredTotal
             )
         }
 
-        if (sawEmptyAwaitingFilter && (sawEmptyPreparingFilter || !sawPreparingInRecent) && preloadedMatches.isEmpty()) {
+        val preloadedAwaiting = preloadedMatches.filter { it.isAwaitingShipment }
+        if (awaitingSpec != null) {
+            return PendingQueryPlan(
+                specs = listOf(awaitingSpec),
+                preloadedMatches = preloadedAwaiting,
+                knownUnfilteredTotal = unfilteredTotal
+            )
+        }
+        if (sawEmptyAwaitingFilter && preloadedAwaiting.isEmpty()) {
             return PendingQueryPlan(
                 specs = emptyList(),
                 preloadedMatches = emptyList(),
                 knownUnfilteredTotal = unfilteredTotal
             )
         }
-
         return PendingQueryPlan(
-            specs = listOf(
-                StatusQuerySpec(
-                    orderStatus = "",
-                    statusName = "",
-                    isUnfilteredFallback = true
-                )
-            ),
-            preloadedMatches = preloadedMatches,
+            specs = listOf(unfilteredFallback),
+            preloadedMatches = preloadedAwaiting,
             knownUnfilteredTotal = unfilteredTotal
         )
     }
